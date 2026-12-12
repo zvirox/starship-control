@@ -167,7 +167,7 @@ impl LlamaSidecar {
             if self.is_dead().await {
                 break;
             }
-            if client.get(&url).send().await.is_ok() {
+            if poll_health_once(&client, &url).await {
                 return Ok(());
             }
             tokio::time::sleep(Duration::from_millis(200)).await;
@@ -202,6 +202,14 @@ impl LlamaSidecar {
     }
 }
 
+/// One /health probe: ready only on a success status. llama-server answers
+/// 503 ("Loading model") during weight loading; treating any HTTP response
+/// as ready sent the first chat request into that 503 (measured with a real
+/// GGUF, 2026-12-12 T7 run).
+async fn poll_health_once(client: &reqwest::Client, url: &str) -> bool {
+    matches!(client.get(url).send().await, Ok(resp) if resp.status().is_success())
+}
+
 impl Drop for LlamaSidecar {
     fn drop(&mut self) {
         if let Ok(mut guard) = self.child.try_lock()
@@ -209,5 +217,56 @@ impl Drop for LlamaSidecar {
         {
             let _ = child.start_kill();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// Raw-HTTP stub: answers 503 for the first `failures` requests, then 200.
+    async fn spawn_health_stub(failures: usize) -> (String, Arc<AtomicUsize>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind stub");
+        let port = listener.local_addr().expect("addr").port();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_task = Arc::clone(&hits);
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let hits_conn = Arc::clone(&hits_task);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 1024];
+                    let _ = socket.read(&mut buf).await;
+                    let n = hits_conn.fetch_add(1, Ordering::SeqCst);
+                    let response = if n < failures {
+                        "HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\n\r\n"
+                    } else {
+                        "HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n"
+                    };
+                    let _ = socket.write_all(response.as_bytes()).await;
+                });
+            }
+        });
+        (format!("http://127.0.0.1:{port}/health"), hits)
+    }
+
+    #[tokio::test]
+    async fn health_probe_waits_through_loading_503s() {
+        let (url, hits) = spawn_health_stub(3).await;
+        let client = reqwest::Client::new();
+        // 503 while loading: not ready.
+        assert!(!poll_health_once(&client, &url).await);
+        assert!(!poll_health_once(&client, &url).await);
+        assert!(!poll_health_once(&client, &url).await);
+        // 200 once loaded: ready.
+        assert!(poll_health_once(&client, &url).await);
+        assert_eq!(hits.load(Ordering::SeqCst), 4);
     }
 }
