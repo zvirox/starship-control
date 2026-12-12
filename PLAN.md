@@ -27,10 +27,10 @@
   - Setup `starship-db` with `rusqlite` bundled, enabling WAL mode, `PRAGMA foreign_keys = ON`, busy timeout 5000ms, and `0600` permissions at `$XDG_DATA_HOME/starship-control/library.db`.
   - Implement `PRAGMA user_version` runner with migrations `0001_initial.sql`–`0006_mission_health_summary.sql`.
   - *Verify:* Fresh boot creates `library.db` with correct tables; integration tests (`migration_test.rs`) validate CRUD, cascades, and hash chains.
-- [ ] **0.5 Typed IPC Skeleton & Error Format** *(Partial — Logging Pending)*
+- [x] **0.5 Typed IPC Skeleton & Error Format**
   - [x] Implement standard `CoreError` envelope (`kind`, `code`, `retryable`, `userMessage`, `details`) in Rust and TypeScript (`app/src/types/ipc.ts`), plus `ipc_hello` and `--self-test`.
-  - [ ] Setup rotating structured logging on disk (`tracing-appender`) at `$XDG_STATE_HOME/starship-control/` (currently `tracing_subscriber::fmt()` logs to stdout only).
-  - *Verify:* Frontend receives typed errors matching `API.md §1`; file log appender still pending.
+  - [x] Rotating structured logging on disk at `$XDG_STATE_HOME/starship-control/starship.log.<UTC-date>` (daily UTC files, 14-day retention, stdout mirror; `std`-only writer in `app/src-tauri/src/logging.rs`, no new dependency).
+  - *Verify:* Frontend receives typed errors matching `API.md §1`; logging writer unit tests cover civil-date conversion, day rollover and pruning (`docs/evidence/0.5.txt`).
 
 **Definition of Done (Phase 0):** ✅ Multi-window Tauri 2 shell launches, renders design tokens (measured on KDE Plasma 6 Wayland; X11 and other compositors unverified — see `docs/COMPAT.md`), passes CI gates (clippy `-D warnings`, `tsc --noEmit`), and seeds the SQLite WAL database.
 

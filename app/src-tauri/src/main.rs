@@ -4,6 +4,7 @@ mod diagnostics;
 mod engine_log;
 pub mod health_service;
 mod ipc;
+mod logging;
 mod mission_control;
 pub mod notification;
 mod perf_probe;
@@ -117,13 +118,10 @@ fn main() {
     if let Some(exit_code) = handle_cli_flags() {
         std::process::exit(exit_code);
     }
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
-                "starship_control=debug,starship_core=debug,starship_db=debug,starship_infer=debug,info".into()
-            }),
-        )
-        .init();
+    // Rotating disk logs at $XDG_STATE_HOME/starship-control/ plus stdout
+    // mirror (PLAN 0.5). CLI flags above exit before logging starts, so
+    // --self-test/--engine-log JSON stays clean on stdout.
+    logging::init();
 
     info!("Starting Starship Control...");
 

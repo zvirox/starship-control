@@ -1,0 +1,20 @@
+=== TASK 0.5 — ROTATING DISK LOGGING (completion) ===
+Date: 2026-12-12
+
+CHANGES
+- app/src-tauri/src/logging.rs: std-only daily-rotating writer. Logs go to
+  $XDG_STATE_HOME/starship-control/starship.log.<YYYY-MM-DD> (UTC; falls back
+  to ~/.local/state/starship-control), mirrored to stdout. Files older than
+  14 days are pruned at startup. No new dependency (tracing-appender not
+  required). CLI flags (--self-test/--engine-log/--version) exit before
+  logging installs, so their stdout stays machine-clean.
+- main.rs installs it in place of the stdout-only fmt subscriber.
+
+VERIFICATION
+  $ cargo test -p starship-control logging
+    test civil_dates_are_correct ... ok
+    test writer_appends_and_rolls_by_date ... ok
+  $ cargo clippy --workspace --all-targets -- -D warnings        PASS
+  $ cargo test --workspace                                       258 passed / 0 failed / 1 ignored
+
+RESULT: PASS
