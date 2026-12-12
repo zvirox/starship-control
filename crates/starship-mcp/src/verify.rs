@@ -123,6 +123,96 @@ async fn probe_stdio(
         .map_err(|_| timeout_err("handshake"))?
 }
 
+/// Result of a sibling-app contract check (task 17.36): handshake,
+/// `tools/list`, and one safe Tier-1 `tools/call` against the real binary.
+#[derive(Debug, Clone)]
+pub struct AppContractReport {
+    pub app_id: String,
+    pub name: String,
+    pub version: String,
+    /// Tool names advertised by `tools/list`, in advertised order.
+    pub tools: Vec<String>,
+    /// The Tier-1 tool with no required parameters that was called, if any.
+    pub safe_tool: Option<String>,
+    pub safe_call_ok: bool,
+    pub safe_call_error: Option<String>,
+    pub safe_call_latency_ms: u64,
+}
+
+/// Runs the 17.36 contract against a real binary over stdio `--mcp`:
+/// `starship/hello` handshake → `tools/list` → one safe `tools/call`
+/// (first Tier-1 tool requiring no parameters). Every stage is bounded by
+/// `timeout`; the child is killed on drop/error.
+pub async fn run_app_contract(
+    binary: &str,
+    timeout: Duration,
+) -> Result<AppContractReport, starship_core::CoreError> {
+    let client = StdioTransportClient::spawn(binary, &["--mcp"])?;
+    let mut session = crate::McpSession::new(Box::new(client));
+
+    let hello = tokio::time::timeout(timeout, session.handshake())
+        .await
+        .map_err(|_| timeout_err("handshake"))??;
+
+    let tools = tokio::time::timeout(timeout, session.list_tools())
+        .await
+        .map_err(|_| timeout_err("tools/list"))??;
+
+    let safe_tool = tools
+        .iter()
+        .find(|tool| tool.risk_tier == 1 && tool_requires_nothing(&tool.parameters))
+        .map(|tool| tool.name.clone());
+
+    let (safe_call_ok, safe_call_error, latency_ms) = match &safe_tool {
+        Some(name) => {
+            let started = std::time::Instant::now();
+            let outcome = tokio::time::timeout(
+                timeout,
+                session.call_tool(
+                    name,
+                    serde_json::json!({}),
+                    u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
+                ),
+            )
+            .await;
+            let latency = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+            match outcome {
+                Ok(Ok(_)) => (true, None, latency),
+                Ok(Err(err)) => (false, Some(err.user_message), latency),
+                Err(_) => (
+                    false,
+                    Some(format!("tools/call timed out after {timeout:?}")),
+                    latency,
+                ),
+            }
+        }
+        None => (
+            false,
+            Some("no Tier-1 tool with no required parameters to call safely".to_string()),
+            0,
+        ),
+    };
+
+    Ok(AppContractReport {
+        app_id: hello.app_id,
+        name: hello.name,
+        version: hello.version,
+        tools: tools.into_iter().map(|tool| tool.name).collect(),
+        safe_tool,
+        safe_call_ok,
+        safe_call_error,
+        safe_call_latency_ms: latency_ms,
+    })
+}
+
+fn tool_requires_nothing(parameters: &serde_json::Value) -> bool {
+    match parameters.get("required") {
+        None => true,
+        Some(serde_json::Value::Array(items)) => items.is_empty(),
+        Some(_) => false,
+    }
+}
+
 fn timeout_err(stage: &str) -> starship_core::CoreError {
     starship_core::CoreError::mcp(
         "mcp.handshake_timeout",
@@ -271,6 +361,47 @@ mod tests {
         assert_eq!(result.classification, AppClassification::BinaryOnly);
         assert_eq!(result.version.as_deref(), Some("Stub App 1.4.2"));
         assert!(result.suggested_action.is_some());
+    }
+
+    #[tokio::test]
+    async fn app_contract_handshakes_lists_and_calls_a_safe_tool() {
+        let tmp = TempDir::new().unwrap();
+        let bin = tmp.path().join("stub-mcp");
+        // Minimal JSON-RPC stub: answers starship/hello, tools/list, tools/call.
+        fs::write(
+            &bin,
+            "#!/bin/sh\n\
+             while IFS= read -r line; do\n\
+               id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\": *\\([0-9][0-9]*\\).*/\\1/p')\n\
+               [ -z \"$id\" ] && id=0\n\
+               case \"$line\" in\n\
+                 *starship/hello*) printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"appId\":\"stub\",\"name\":\"Stub App\",\"version\":\"9.9\",\"tools\":[]}}\\n' \"$id\" ;;\n\
+                 *tools/list*) printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"tools\":[{\"name\":\"stub.health\",\"description\":\"h\",\"riskTier\":1,\"parameters\":{\"type\":\"object\",\"properties\":{}}}]}}\\n' \"$id\" ;;\n\
+                 *tools/call*) printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"ok\":true}}\\n' \"$id\" ;;\n\
+               esac\n\
+             done\n",
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = fs::metadata(&bin).unwrap().permissions();
+            perms.set_mode(0o755);
+            fs::set_permissions(&bin, perms).unwrap();
+        }
+
+        let report = run_app_contract(bin.to_str().unwrap(), Duration::from_secs(5))
+            .await
+            .expect("contract should pass against the stub");
+        assert_eq!(report.app_id, "stub");
+        assert_eq!(report.version, "9.9");
+        assert_eq!(report.tools, vec!["stub.health".to_string()]);
+        assert_eq!(report.safe_tool.as_deref(), Some("stub.health"));
+        assert!(
+            report.safe_call_ok,
+            "safe call failed: {:?}",
+            report.safe_call_error
+        );
     }
 
     #[tokio::test]

@@ -5920,6 +5920,7 @@ dependencies = [
  "starship-core",
  "starship-db",
  "starship-infer",
+ "starship-mcp",
  "tokio",
 ]
 

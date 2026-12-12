@@ -246,6 +246,76 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         return Ok(());
     }
+    if args.len() >= 3 && (args[1] == "app-contract" || args[1] == "app_contract") {
+        let app_id = &args[2];
+        let roots = starship_mcp::discovery::DiscoveryRoots::detect();
+        let known = starship_mcp::discovery::known_apps();
+        let discovered = starship_mcp::discovery::discover(&roots, &known);
+        let Some(app) = discovered.iter().find(|a| &a.app_id == app_id) else {
+            println!("app-contract {app_id}: FAIL — app not discovered on this machine");
+            std::process::exit(1);
+        };
+        let Some(binary) = app
+            .binary_path
+            .as_deref()
+            .filter(|b| !b.is_empty() && Path::new(b).exists())
+        else {
+            println!(
+                "app-contract {app_id}: FAIL — no installed binary found (source: {})",
+                app.source.label()
+            );
+            std::process::exit(1);
+        };
+        println!(
+            "app-contract {app_id}: binary {binary} (source: {})",
+            app.source.label()
+        );
+        match starship_mcp::run_app_contract(binary, std::time::Duration::from_secs(15)).await {
+            Ok(report) => {
+                println!(
+                    "  handshake: {} {} v{}",
+                    report.app_id, report.name, report.version
+                );
+                println!("  tools/list: {} tool(s)", report.tools.len());
+                for tool in &report.tools {
+                    println!("    - {tool}");
+                }
+                match &report.safe_tool {
+                    Some(tool) if report.safe_call_ok => {
+                        println!(
+                            "  tools/call: {tool} OK in {} ms",
+                            report.safe_call_latency_ms
+                        );
+                        println!("app-contract {app_id}: PASS");
+                    }
+                    Some(tool) => {
+                        println!(
+                            "  tools/call: {tool} FAILED — {}",
+                            report.safe_call_error.as_deref().unwrap_or("unknown error")
+                        );
+                        println!("app-contract {app_id}: FAIL");
+                        std::process::exit(1);
+                    }
+                    None => {
+                        println!(
+                            "  tools/call: skipped — {}",
+                            report.safe_call_error.as_deref().unwrap_or("no safe tool")
+                        );
+                        println!("app-contract {app_id}: FAIL");
+                        std::process::exit(1);
+                    }
+                }
+            }
+            Err(err) => {
+                println!(
+                    "app-contract {app_id}: FAIL — {} ({})",
+                    err.user_message, err.code
+                );
+                std::process::exit(1);
+            }
+        }
+        return Ok(());
+    }
     if args.len() < 2 || args[1] != "eval-planner" {
         eprintln!("Usage: cargo xtask eval-planner [--engine <mock|local>] [--output <path>]");
         std::process::exit(1);

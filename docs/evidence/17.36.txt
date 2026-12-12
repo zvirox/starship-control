@@ -1,0 +1,32 @@
+=== TASK 17.36 — SIBLING-APP INTEGRATION (PARTIAL) ===
+Date: 2026-12-12 · Host: this machine, real /usr/bin binaries
+
+DELIVERABLE IN THIS REPO
+- `cargo xtask app-contract <appId>` (alias `app_contract`): discovers the
+  binary via starship-mcp discovery, then runs starship/hello → tools/list →
+  one safe Tier-1 tools/call over stdio `--mcp`, exiting non-zero on any
+  failure. Implemented as `starship_mcp::verify::run_app_contract`.
+
+MEASURED RESULTS (2026-12-12)
+- atp: PASS — /usr/bin/agentic-tuneup-pro (manifest), handshake reports
+  "Agentic Tuneup Pro v0.1.0", tools/list = 13 tools, safe call
+  `tuneup.get_health` OK in 82 ms. Exit 0.
+- ssp: FAIL — /usr/bin/screen-studio-pro `--mcp` emits non-JSON on stdout
+  (mcp.deserialization_error). SSP still needs a real --mcp stdio mode.
+- eep: FAIL — /usr/bin/easy-edits-pro --mcp handshake timed out
+  (mcp.handshake_timeout). EEP still needs its bridge adapter.
+- alp: FAIL — /usr/bin/audio-labs-pro --mcp handshake timed out.
+- nwp: FAIL — /usr/bin/net-watch-pro --mcp handshake timed out.
+
+VERIFICATION
+  $ cargo test -p starship-mcp app_contract_handshakes_lists_and_calls_a_safe_tool
+    ... ok (stub-protocol unit test)
+  $ cargo xtask app-contract atp
+    app-contract atp: PASS
+
+REMAINING (sibling repos)
+- SSP/ALP/NWP: implement --mcp stdio via starship-plugin + manifest/socket.
+- EEP: adapter exposing its existing bridge as MCP.
+- ATP: DONE (contract green above); keep green in its CI.
+
+RESULT: PARTIAL — harness + ATP done; 4 sibling PRs remain open.

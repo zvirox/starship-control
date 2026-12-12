@@ -1,0 +1,21 @@
+=== TASK 17.44 — CATALOG-RESOLVED TEMPLATES (ATP VERIFIED) ===
+Date: 2026-12-12
+
+WHAT IS VERIFIED
+- Template steps emit the real ATP/NWP tool names (tuneup.scan_junk,
+  atp.system.clean_package_cache, nwp.network.capture_packets) instead of
+  disk.scan / cache.purge_all; curated catalog contains tuneup.*.
+- Against the REAL ATP binary (/usr/bin/agentic-tuneup-pro --mcp):
+  * tools/list advertises tuneup.scan_junk (Tier 1) and
+    atp.system.clean_package_cache (Tier 3) among 13 tools.
+  * tuneup.scan_junk executed end to end (2026-12-12): OK in 1.75 s,
+    returned real categories with totalFiles/totalReclaimableBytes and
+    per-rule matched_paths — no invented numbers.
+  * tuneup.get_health executed via `cargo xtask app-contract atp`: OK 82 ms.
+
+REMAINING
+- Dynamic {app, capability} resolution against live sibling tools/list at
+  plan time stays blocked on 17.36 for SSP/EEP/ALP/NWP (no working --mcp
+  yet — see docs/evidence/17.36.txt). ATP resolves today.
+
+RESULT: PARTIAL — ATP end-to-end proven; dynamic resolution awaits 17.36.
