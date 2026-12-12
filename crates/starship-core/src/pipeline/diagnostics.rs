@@ -26,46 +26,44 @@ impl DiagnosticsPipeline {
         );
 
         let steps = vec![
-            // Step 0: Scan live network sockets and suspicious traffic via NWP
+            // Step 0: Capture live network traffic for latency/connection telemetry via NWP
             TaskSheetStep {
                 step_index: 0,
                 app_id: "nwp".to_string(),
-                tool_name: "network.scan".to_string(),
+                tool_name: "nwp.network.capture_packets".to_string(),
                 arguments: json!({
-                    "inspectSockets": true,
-                    "resolveGeoIp": false,
+                    "durationSeconds": 10,
+                    "interface": "any",
                 }),
                 risk_tier: 1,
                 diff_summary: format!(
-                    "Inspects {} active network sockets and bandwidth telemetry",
+                    "Captures traffic for {} active network connections",
                     metrics.live_connections_count
                 ),
                 depends_on: vec![],
             },
-            // Step 1: Scan storage breakdown and directory bloat via ATP
+            // Step 1: Scan reclaimable caches with ATP's real capability
             TaskSheetStep {
                 step_index: 1,
                 app_id: "atp".to_string(),
-                tool_name: "disk.scan".to_string(),
+                tool_name: "tuneup.scan_junk".to_string(),
                 arguments: json!({
-                    "targets": ["package_cache", "build_artifacts", "temp_files"],
+                    "categories": ["system", "browser", "package_cache", "dev", "app"],
                 }),
                 risk_tier: 1,
                 diff_summary: format!(
-                    "Scans disk utilization ({:.1} GB free) and identifies obsolete caches",
+                    "Scans disk utilization ({:.1} GB free) and identifies reclaimable caches",
                     metrics.disk_free_gb
                 ),
                 depends_on: vec![],
             },
-            // Step 2: Purge caches via ATP (Tier 3 Destructive Approval Gate)
+            // Step 2: Purge caches via ATP's real destructive capability (Tier 3 gate)
             TaskSheetStep {
                 step_index: 2,
                 app_id: "atp".to_string(),
-                tool_name: "cache.purge_all".to_string(),
+                tool_name: "atp.system.clean_package_cache".to_string(),
                 arguments: json!({
-                    "olderThanDays": 7,
-                    "targets": metrics.reclaimable_items,
-                    "createRestorePoint": true,
+                    "aggressive": bloat_gb >= 1.0,
                 }),
                 risk_tier: 3,
                 diff_summary,

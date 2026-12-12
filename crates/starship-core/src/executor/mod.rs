@@ -9,6 +9,7 @@ pub mod quarantine;
 pub mod recovery;
 pub mod report;
 pub mod retry;
+pub mod runner;
 pub mod scheduler;
 pub mod state;
 
@@ -29,6 +30,10 @@ pub use quarantine::{QuarantineManager, QuarantineManifest, QuarantinedItem};
 pub use recovery::{CrashRecoveryCard, CrashRecoveryManager, InterruptedStepInfo, RecoveryAction};
 pub use report::{CompletedStepSummary, FailureReport, HandoffBundle, RollbackSummary};
 pub use retry::{RetryDecision, RetryPolicy};
+pub use runner::{
+    ApprovalGate, ControlToken, MissionRunner, RunnerEvents, RunnerStep, ToolExecutor,
+    recover_on_startup,
+};
 pub use scheduler::{DagNode, DagScheduler};
 pub use state::{
     MissionEvent, MissionState, PauseReason, StepEvent, StepState, transition_mission,

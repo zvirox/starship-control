@@ -36,6 +36,7 @@ impl ToolDurationStats {
 
 /// Estimated Time to Arrival (ETA) with uncertainty bounds.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct EtaEstimate {
     pub p50_ms: f64,
     pub p90_ms: f64,
@@ -71,13 +72,19 @@ impl StepProgressTracker {
 }
 
 /// Consolidated mission progress snapshot emitted to UI and event listeners.
+///
+/// Serializes exactly to the `MissionProgressPayload` TypeScript contract
+/// (`app/src/types/ipc.ts`): numeric mission id, camelCase keys, and
+/// `etaRange` rather than `eta` (Phase 17E payload parity).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct MissionProgressSnapshot {
-    pub mission_id: String,
+    pub mission_id: i64,
     pub mission_progress: f64,
     pub active_step_index: Option<u32>,
     pub step_progress: f64,
     pub step_message: Option<String>,
+    #[serde(rename = "etaRange")]
     pub eta: Option<EtaEstimate>,
     pub is_stalled: bool,
     pub elapsed_ms: u64,
@@ -86,7 +93,7 @@ pub struct MissionProgressSnapshot {
 /// Central progress aggregator computing weighted progress, ETA, and stalls throttled to <= 4 Hz (GAP-CLOSURE-PLAN.md §13.2).
 #[derive(Debug)]
 pub struct ProgressAggregator {
-    mission_id: String,
+    mission_id: i64,
     steps: Vec<StepProgressTracker>,
     tool_history: HashMap<String, ToolDurationStats>,
     start_time: Instant,
@@ -99,7 +106,7 @@ impl ProgressAggregator {
     /// Initializes a new progress aggregator for a mission with defined step weights and tool history.
     #[must_use]
     pub fn new(
-        mission_id: impl Into<String>,
+        mission_id: i64,
         steps: Vec<(u32, String, Option<f64>)>,
         tool_history: HashMap<String, ToolDurationStats>,
     ) -> Self {
@@ -117,7 +124,7 @@ impl ProgressAggregator {
             .collect();
 
         Self {
-            mission_id: mission_id.into(),
+            mission_id,
             steps: trackers,
             tool_history,
             start_time: now,
@@ -254,7 +261,7 @@ impl ProgressAggregator {
             .cloned();
 
         Some(MissionProgressSnapshot {
-            mission_id: self.mission_id.clone(),
+            mission_id: self.mission_id,
             mission_progress: self.compute_mission_progress(),
             active_step_index: active_step.as_ref().map(|s| s.step_index),
             step_progress: active_step.as_ref().map_or(1.0, |s| s.progress),
@@ -280,7 +287,7 @@ mod tests {
             (1, "master".to_string(), Some(90.0)),
         ];
 
-        let mut agg = ProgressAggregator::new("m1", steps, HashMap::new());
+        let mut agg = ProgressAggregator::new(1, steps, HashMap::new());
         assert_eq!(agg.compute_mission_progress(), 0.0);
 
         // Render is 100% done (contributes 10.0 / 100.0 = 0.10)
@@ -312,7 +319,7 @@ mod tests {
 
         // Scenario A: Only known tools with >= 5 samples
         let steps_precise = vec![(0, "known_tool".to_string(), None)];
-        let agg_precise = ProgressAggregator::new("m_precise", steps_precise, history.clone());
+        let agg_precise = ProgressAggregator::new(2, steps_precise, history.clone());
         let eta_precise = agg_precise.compute_eta().expect("eta");
         assert_eq!(eta_precise.p50_ms, 4800.0);
         assert_eq!(eta_precise.p90_ms, 5600.0);
@@ -323,7 +330,7 @@ mod tests {
             (0, "known_tool".to_string(), None),
             (1, "sparse_tool".to_string(), None),
         ];
-        let agg_sparse = ProgressAggregator::new("m_sparse", steps_sparse, history.clone());
+        let agg_sparse = ProgressAggregator::new(3, steps_sparse, history.clone());
         let eta_sparse = agg_sparse.compute_eta().expect("eta");
         assert_eq!(eta_sparse.p50_ms, 4800.0 + 1900.0);
         assert_eq!(eta_sparse.p90_ms, 5600.0 + 2400.0);
@@ -331,7 +338,7 @@ mod tests {
 
         // Scenario C: Completely unknown tool (no history)
         let steps_unknown = vec![(0, "unknown_tool".to_string(), Some(3000.0))];
-        let agg_unknown = ProgressAggregator::new("m_unknown", steps_unknown, history);
+        let agg_unknown = ProgressAggregator::new(4, steps_unknown, history);
         let eta_unknown = agg_unknown.compute_eta().expect("eta");
         assert_eq!(eta_unknown.p50_ms, 3000.0);
         assert!(eta_unknown.is_approximate);
@@ -340,7 +347,7 @@ mod tests {
     #[test]
     fn test_progress_throttling_at_4hz() {
         let steps = vec![(0, "tool".to_string(), Some(1.0))];
-        let mut agg = ProgressAggregator::new("m_throttle", steps, HashMap::new());
+        let mut agg = ProgressAggregator::new(5, steps, HashMap::new());
 
         // First poll succeeds immediately
         let snap1 = agg.poll_snapshot(false);
@@ -358,7 +365,7 @@ mod tests {
     #[test]
     fn test_stall_detection() {
         let steps = vec![(0, "tool".to_string(), Some(1.0))];
-        let mut agg = ProgressAggregator::new("m_stall", steps, HashMap::new());
+        let mut agg = ProgressAggregator::new(6, steps, HashMap::new());
         agg.set_expected_interval(Duration::from_millis(50));
 
         assert!(!agg.is_stalled());
@@ -372,5 +379,25 @@ mod tests {
         // Heartbeat clears stall
         agg.heartbeat();
         assert!(!agg.is_stalled());
+    }
+
+    #[test]
+    fn snapshot_matches_the_typescript_progress_contract() {
+        let steps = vec![(0, "tool".to_string(), Some(1.0))];
+        let mut agg = ProgressAggregator::new(42, steps, HashMap::new());
+        agg.update_step_progress(0, 0.5, Some("Working".to_string()));
+        let snapshot = agg.poll_snapshot(true).expect("snapshot");
+        let json = serde_json::to_value(&snapshot).expect("serialize");
+
+        // Field names and types must match `MissionProgressPayload` in
+        // app/src/types/ipc.ts exactly.
+        assert_eq!(json["missionId"], 42);
+        assert!(json.get("missionProgress").is_some());
+        assert!(json.get("stepProgress").is_some());
+        assert!(json.get("isStalled").is_some());
+        assert!(json.get("elapsedMs").is_some());
+        assert!(json.get("etaRange").is_some());
+        assert!(json.get("eta").is_none());
+        assert!(json.get("mission_id").is_none());
     }
 }

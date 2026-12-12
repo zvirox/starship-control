@@ -180,6 +180,20 @@ impl Database {
         })
     }
 
+    /// Updates the mission lifecycle status (`active`, `paused`, `completed`,
+    /// `failed`, `aborted`) as the runner transitions state (task 17.40).
+    pub fn update_mission_status(&self, id: i64, status: &str) -> Result<(), CoreError> {
+        self.with_conn(|conn| {
+            conn.execute(
+                "UPDATE missions
+                 SET status = ?1, updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+                 WHERE id = ?2",
+                params![status, id],
+            )?;
+            Ok(())
+        })
+    }
+
     /// Fetches a mission by ID.
     pub fn get_mission(&self, id: i64) -> Result<Option<MissionRecord>, CoreError> {
         self.with_conn(|conn| {

@@ -131,6 +131,21 @@ impl DagScheduler {
             return Vec::new();
         }
 
+        let mut ready = self.ready_candidates(completed_step_ids, running_step_ids);
+        ready.truncate(available_slots);
+        ready
+    }
+
+    /// Every step whose dependencies are satisfied, ignoring the concurrency cap.
+    ///
+    /// Used by the sequential mission runner so a resource-blocked step at the
+    /// front of the ready set cannot starve an admissible step behind it.
+    #[must_use]
+    pub fn ready_candidates(
+        &self,
+        completed_step_ids: &HashSet<i64>,
+        running_step_ids: &HashSet<i64>,
+    ) -> Vec<i64> {
         let mut ready = Vec::new();
         for (id, node) in &self.nodes {
             if completed_step_ids.contains(id) || running_step_ids.contains(id) {
@@ -150,7 +165,6 @@ impl DagScheduler {
 
         // Sort for deterministic execution ordering
         ready.sort_unstable();
-        ready.truncate(available_slots);
         ready
     }
 

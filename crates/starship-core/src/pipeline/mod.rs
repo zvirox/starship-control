@@ -151,7 +151,9 @@ mod tests {
 
         // Final step is Tier 3 Destructive approval gate
         assert_eq!(sheet.steps[2].app_id, "atp");
-        assert_eq!(sheet.steps[2].tool_name, "cache.purge_all");
+        assert_eq!(sheet.steps[2].tool_name, "atp.system.clean_package_cache");
+        assert_eq!(sheet.steps[1].tool_name, "tuneup.scan_junk");
+        assert_eq!(sheet.steps[0].tool_name, "nwp.network.capture_packets");
         assert_eq!(sheet.steps[2].risk_tier, 3);
         assert!(sheet.requires_approval());
 
