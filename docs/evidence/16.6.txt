@@ -34,3 +34,19 @@ GPG SIGNATURE — LIMITATION
 
 RESULT: PARTIAL — packaging + container install + digests verified and
 archived; GPG verification blocked on publishing the release public key.
+
+=== ADDENDUM 2026-12-12 — v0.1.0-beta.7 ===
+Release run 48997272337 (tag v0.1.0-beta.7): conclusion success — No-Fakes
+Gate, Build & Package (deb/rpm/arch), Container Tests (Ubuntu 22.04/24.04
+install .deb, Fedora .rpm, Arch .pkg.tar.zst), Publish. CI on main
+(48997252413) also success.
+
+Asset digests (cross-checked vs GitHub API + .deb re-hashed locally):
+  SHA256SUMS      57764fd47cfb09968f4e48211021a134119a45b0e4bf1903265532d80164e529
+  SHA256SUMS.sig  5d35c01d5e3ac29c320059b1750ff57834e9d811ed3293f9c68dd558597f708d
+  .deb            fe5c11c1fe664078bc21fbef15511a43358edc7224f8858c6b675b9ae2730a54 (local re-hash: match)
+  .rpm            ca4b00c97d770d5875abf59272268df66c788b723c70ca5a5a0e1427fd16b68b
+  .pkg.tar.zst    00b17210c92c645da0acfdc092ae43f942e8c33714c31389de768967b2e5bf2d
+Signature issuer fingerprint unchanged (D16C7C68264FE9553A05BF15B1A2D32E4AEC7C94);
+public key still unpublished, so `gpg --verify` still cannot complete
+third-party — same limitation as above.
