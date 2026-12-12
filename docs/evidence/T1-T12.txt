@@ -36,15 +36,28 @@ T3  EEP/SSP/ALP/NWP → PASS with reasons (diagnostics), PARTIAL on card
   Headless/Stdio-pipe labels; the detailed reason+fix lives in
   Diagnostics (T12 screenshot) and the app drawer.
 
-T4  OpenRouter key → BLOCKED (no key on this host)
-  Settings shows "No key stored · last verified never" honestly.
-  Wrong-key path unit-tested (17.22/17.26); live run needs a key.
+T4  OpenRouter key → PASS (CLI/backend; GUI settings honestly shows
+    "No key stored" on the empty temp profile). Real profile HAS an
+    OpenRouter key: `cargo xtask provider-smoke openrouter` →
+    "434 models discovered", real reply "OK" from openai/gpt-6.3-astra.
+    Wrong-key live half NOT run (would store a bogus key over the real
+    one); 401 mapping unit-tested (17.22/17.26).
 
-T5  Model picker + streaming reply → BLOCKED (needs T4 key or a GGUF)
-T6  OpenAI/Anthropic/Gemini → BLOCKED (no keys on this host)
-T7  Small GGUF download + chat → BLOCKED (no llama-server binary on
-    host: `which llama-server` empty; no GGUF cached). Sidecar
-    protocol tests pass (17.10 evidence).
+T5  Model picker + streaming reply → PARTIAL
+    Picker verified in GUI (grouped, Gemma selectable). Streaming reply
+    proven at backend level (provider-smoke + T7 sidecar test below);
+    typing into the GUI composer is blocked in this session (synthetic
+    XTest keys do not reach WebKitGTK content under KWin/XWayland —
+    input focus/caret confirmed via screenshot, keystrokes swallowed;
+    agent-desktop press needs Mutter RemoteDesktop, absent on KDE).
+T6  OpenAI/Anthropic/Gemini → BLOCKED (no keys for those providers;
+    OpenAI-protocol path exercised live via OpenRouter smoke above).
+T7  GGUF chat → PASS (backend) / GUI typing blocked as T5
+    Real Gemma-4-E4B GGUF (4.7 GB, ready in real profile) streams
+    ≥16 real chunks through LocalGgufRunner + LM Studio llama-server
+    (STARSHIP_LLAMA_SERVER): ignored golden test passes in 34 s CPU
+    after the sidecar /health 503-loading fix (112195a). GUI composer
+    verified focused with Gemma selected; keystrokes blocked as above.
 T8  Two related messages (context) → BLOCKED live (needs T5/T7);
     two-turn memory test passes in 17.12 evidence.
 T9  "check my system health" via ATP → PARTIAL
@@ -64,6 +77,10 @@ T12 Diagnostics → PASS (T12-diagnostics.png)
     (Top DB/health rows scrolled off in the capture; covered by
     17.50 unit tests.)
 
-OVERALL: T1, T2, T12 PASS; T3 PASS-with-caveat; T9 partial;
-T4–T8/T10/T11 blocked/not-run with causes above. Phase 17 DoD
-"T1–T12 pass" is therefore NOT yet claimable.
+OVERALL: T1, T2, T4 (CLI), T7 (backend), T12 PASS; T3 PASS-with-caveat;
+T5/T9 partial (GUI typing environment-blocked; backend proven);
+T6 BLOCKED (no keys); T8/T10/T11 not run live (T8 needs GUI typing;
+memory logic covered by 17.12 tests). Phase 17 DoD "T1–T12 pass on a
+clean machine" is therefore NOT yet claimable — remaining: GUI-typed
+chat on a setup where synthetic keys reach the webview (or by hand),
+T6 keys, T8/T10/T11 manual runs.
