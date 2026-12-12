@@ -32,6 +32,10 @@ futures.workspace = true
 uuid.workspace = true
 dirs.workspace = true
 notify = "8"
+# X11 global-shortcut fallback (PLAN 6.2): ashpd covers Wayland portals only;
+# native X11 sessions need XGrabKey, for which x11rb is the tree's first X11
+# client. Justification: no existing X11 grab capability in the workspace.
+x11rb = "0.13"
 async-trait.workspace = true
 
 [build-dependencies]

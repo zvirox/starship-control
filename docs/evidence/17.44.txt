@@ -23,6 +23,8 @@ VERIFICATION
     ... ok
   $ cargo test --workspace                                      263 passed / 0 failed / 1 ignored
   $ cargo xtask app-contract atp                               PASS (live probe source)
+  $ tuneup.scan_junk end-to-end vs real ATP (2026-12-12)        OK in 1.75 s,
+    real categories/totalReclaimableBytes (see git history 326d47b)
     (SSP/ALP/NWP/EEP probes pass against their PR builds — see 17.36;
     installed /usr/bin binaries predate those PRs and probe-fail to the
     curated fallback until the apps ship releases.)

@@ -163,10 +163,10 @@
   - Configure Tauri HUD window: borderless (`decorations: false`), solid opaque (`transparent: false`), `alwaysOnTop: true`, `skipTaskbar: true`, synced with Cockpit theme.
   - Implement resting rectangular bar geometry (`420×64`, `6px` radius) with drag handle, logo, close control, and corner snapping.
   - *Verify:* HUD window compiles and renders cleanly without compositor transparency bugs on Linux Light/Dark themes.
-- [ ] **6.2 Wayland Global Shortcut Portal (`ashpd`)** *(Partial — Native X11 Fallback Pending)*
+- [x] **6.2 Wayland Global Shortcut Portal (`ashpd`) + X11 Fallback**
   - [x] Register `Super + Shift + Space` via `ashpd` `GlobalShortcuts` portal on Wayland with graceful fallback notice (`app/src-tauri/src/shortcut.rs`).
-  - [ ] Native X11 global hotkey fallback (`XGrabKey`) not yet implemented (X11 relies on Cockpit/in-app HUD toggle).
-  - *Verify:* Wayland portal session binding compiles and activates `cmd_toggle_hud`; X11 global hook remains pending.
+  - [x] Native X11 global hotkey fallback (`XGrabKey` via `x11rb`): when `WAYLAND_DISPLAY` is unset and `DISPLAY` is set, a dedicated thread grabs Super+Shift+Space (incl. lock-mask variants) on the root window and toggles the HUD; grab failures log honestly and fall back to the in-app toggle.
+  - *Verify:* Wayland portal path unchanged; X11 path smoke-verified 2026-12-12 (`Bound X11 global shortcut Super+Shift+Space (keycode 65)` under XWayland); modifier-variant unit test passes (`docs/evidence/6.2.txt`).
 - [x] **6.3 HUD Prompting & Streamlined Approval Expansion**
   - Build HUD input bar with active model chip, text prompt field, health dot indicator, and send button.
   - Implement dynamic vertical expansion (`cmd_resize_hud`) when streaming output or Tier 2/3 approval gates trigger.

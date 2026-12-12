@@ -148,7 +148,7 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .setup(move |app| {
-            shortcut::register_wayland_global_shortcut(app.handle().clone());
+            shortcut::register_global_shortcut(app.handle().clone());
 
             // Real app discovery: watch manifest + bridge dirs and poll every
             // 30 s, emitting evt://topology/changed (Phase 17D, 17.34).

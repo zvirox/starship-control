@@ -1,0 +1,23 @@
+=== TASK 6.2 — X11 GLOBAL SHORTCUT FALLBACK (completion) ===
+Date: 2026-12-12
+
+CHANGES
+- app/src-tauri/src/shortcut.rs: `register_global_shortcut` dispatches by
+  session: Wayland (WAYLAND_DISPLAY set) → existing ashpd portal flow;
+  X11 (no Wayland, DISPLAY set) → native XGrabKey thread (x11rb, new dep —
+  justified in app/src-tauri/Cargo.toml: no X11 grab capability existed in
+  the tree). Grabs Super+Shift+Space plus CapsLock/NumLock mask variants,
+  resolves the space keycode from the keyboard mapping, toggles the HUD on
+  KeyPress via cmd_toggle_hud. Grab conflicts/failures log a typed warning
+  and degrade to the in-app toggle.
+- main.rs call site updated to register_global_shortcut.
+
+VERIFICATION
+  $ cargo test -p starship-control shortcut
+    test grab_variants_all_include_super_shift_and_cover_lock_masks ... ok
+  $ env -u WAYLAND_DISPLAY GDK_BACKEND=x11 timeout 12 target/debug/starship-control
+    INFO starship_x11: Bound X11 global shortcut Super+Shift+Space (keycode 65)
+  $ cargo clippy --workspace --all-targets -- -D warnings        PASS
+  $ cargo test --workspace                                       264 passed / 0 failed / 1 ignored
+
+RESULT: PASS
