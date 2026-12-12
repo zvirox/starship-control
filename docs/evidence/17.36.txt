@@ -18,14 +18,20 @@ MEASURED RESULTS (2026-12-12)
   The installed /usr/bin package predates the PR and still fails until
   SSP ships a release containing it. (Before the PR it failed with
   mcp.deserialization_error: GUI startup text on stdout.)
-- eep: FAIL — /usr/bin/easy-edits-pro --mcp handshake timed out
-  (mcp.handshake_timeout). EEP still needs its bridge adapter.
+- eep: PASS on the new build — `--mcp` stdio adapter implemented in
+  zvirox/easy-edits-pro#7 (bridge backend to running GUI, headless-engine
+  fallback): handshake, tools/list = 16 tools, safe call
+  `tools.list_profiles` OK. Installed /usr/bin package predates the PR.
+  (Before the PR: handshake timed out — GUI launched ignoring --mcp.)
 - alp: PASS on the new build — desktop `--mcp` dispatch implemented in
   zvirox/audio-labs-pro#5 (headless Observe-tier stdio via alp-session
   facade, starship/hello, PluginTool-compatible parameters/riskTier):
   handshake v0.1.0-beta.11, tools/list = 47 tools, safe call
   `project_info` OK. Installed /usr/bin package predates the PR.
-- nwp: FAIL — /usr/bin/net-watch-pro --mcp handshake timed out.
+- nwp: PASS on the new build — real daemon-backed tools implemented in
+  zvirox/net-watch-pro#2 (replacing fabricated, never-instantiated ones):
+  handshake, 3 tools, `nwp.status` OK in 24 ms against the live daemon.
+  Installed /usr/bin package predates the PR.
 
 VERIFICATION
   $ cargo test -p starship-mcp app_contract_handshakes_lists_and_calls_a_safe_tool
@@ -34,10 +40,12 @@ VERIFICATION
     app-contract atp: PASS
 
 REMAINING (sibling repos)
-- NWP: implement --mcp stdio via starship-plugin + manifest/socket.
-- EEP: adapter exposing its existing bridge as MCP.
-- SSP: PR #1 open (above); merge + release flips the installed binary.
-- ALP: PR #5 open (above); merge + release flips the installed binary.
-- ATP: DONE (contract green above); keep green in its CI.
+- Merge the four PRs (SSP #1, ALP #5, NWP #2, EEP #7) and ship releases so
+  the installed /usr/bin binaries pass `cargo xtask app-contract <app>`
+  without `--binary` overrides; keep green in each app's CI.
+- Follow-up: EEP's fabricated `starship_bridge.rs` socket handlers and
+  ALP's placeholder bridge tools should be backed by real engines or
+  removed (flagged in their PRs).
 
-RESULT: PARTIAL — harness + ATP + SSP/ALP (PRs) done; NWP/EEP remain.
+RESULT: PARTIAL — contract green for all five apps on their PR builds;
+installed-package verification awaits merges/releases.

@@ -19,9 +19,8 @@ use starship_infer::hf::{DownloadProgress, HfModelMetadata, download_hf_file, se
 use starship_infer::types::{ChatRequest, Message, Role, TokenStream, ToolCall};
 use starship_mcp::{
     AggregatedTool, DiscoveredApp, DiscoverySource, HybridExecutionRouter, ToolAggregator,
-    UnixTransportClient, scan_and_sync_manifests, verify_app,
+    UnixTransportClient, probe_stdio_tools, scan_and_sync_manifests, verify_app,
 };
-use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, LogicalSize, Manager, Size};
@@ -2260,42 +2259,109 @@ pub async fn cmd_plan_get_active(
 
 /// Builds the fallback plan sheet. No diff summary invents a measured value:
 /// numbers are only shown when they came from a real argument or scan result.
-/// Live tool schemas from the aggregated catalog (task 17.42).
-fn live_tool_schemas() -> Vec<ToolSchema> {
+/// Curated (static) tool schemas — the offline fallback catalog (17.42).
+fn curated_tool_schemas() -> Vec<ToolSchema> {
     ToolAggregator::get_curated_ecosystem_tools()
         .into_iter()
         .map(|tool| ToolSchema::new(tool.app_id, tool.name, tool.risk_tier, tool.parameters))
         .collect()
 }
 
-/// The set of live tool names from the aggregated catalog (task 17.44).
-fn live_catalog() -> HashSet<String> {
-    live_tool_schemas()
-        .into_iter()
-        .map(|schema| schema.tool_name)
-        .collect()
+/// Live tool catalog (17.44): curated schemas merged with tools probed from
+/// each discovered app's real `--mcp` surface (`starship/hello` tool list,
+/// 3 s bound each, in parallel). Probed entries win on (app, name)
+/// conflicts; apps that fail to probe contribute nothing (their curated
+/// entries remain). This is what "resolve against live tools/list at plan
+/// time" means concretely: renames/additions in a sibling app are picked
+/// up without a Starship Control release.
+async fn live_tool_schemas() -> Vec<ToolSchema> {
+    let mut schemas = curated_tool_schemas();
+    let roots = starship_mcp::DiscoveryRoots::detect();
+    let discovered = starship_mcp::discover(&roots, &starship_mcp::known_apps());
+    let probes = futures::future::join_all(discovered.iter().filter_map(|app| {
+        let binary = app
+            .binary_path
+            .as_ref()
+            .filter(|path| !path.is_empty() && std::path::Path::new(path).exists())?
+            .clone();
+        let app_id = app.app_id.clone();
+        Some(async move {
+            let result = probe_stdio_tools(&binary, Duration::from_secs(3)).await;
+            (app_id, result)
+        })
+    }))
+    .await;
+    for (app_id, result) in probes {
+        let Ok(tools) = result else {
+            continue;
+        };
+        for tool in tools {
+            let schema = ToolSchema::new(
+                app_id.clone(),
+                tool.name.clone(),
+                tool.risk_tier,
+                tool.parameters.clone(),
+            );
+            if let Some(existing) = schemas
+                .iter_mut()
+                .find(|s| s.app_id == schema.app_id && s.tool_name == schema.tool_name)
+            {
+                *existing = schema;
+            } else {
+                schemas.push(schema);
+            }
+        }
+    }
+    schemas
+}
+
+/// Resolves a template capability (`clean_package_cache`) to a concrete
+/// tool in the live catalog for `app_id`: exact final-segment match first,
+/// then substring match. Returns the catalog entry (real name + tier).
+fn resolve_capability<'a>(
+    app_id: &str,
+    capability: &str,
+    schemas: &'a [ToolSchema],
+) -> Option<&'a ToolSchema> {
+    schemas
+        .iter()
+        .filter(|schema| schema.app_id == app_id)
+        .find(|schema| schema.tool_name.rsplit('.').next() == Some(capability))
+        .or_else(|| {
+            schemas
+                .iter()
+                .filter(|schema| schema.app_id == app_id)
+                .find(|schema| schema.tool_name.contains(capability))
+        })
 }
 
 /// A validator registered with the live tool catalog.
-fn build_plan_validator() -> TaskSheetValidator {
+fn build_plan_validator(schemas: &[ToolSchema]) -> TaskSheetValidator {
     let mut validator = TaskSheetValidator::default();
-    for schema in live_tool_schemas() {
-        validator.register_tool(schema);
+    for schema in schemas {
+        validator.register_tool(schema.clone());
     }
     validator
 }
 
-/// JSON catalog description injected into the planner prompt.
-fn catalog_json() -> String {
-    let tools: Vec<serde_json::Value> = ToolAggregator::get_curated_ecosystem_tools()
-        .into_iter()
-        .map(|tool| {
+/// JSON catalog description injected into the planner prompt. Descriptions
+/// come from the curated catalog (probed-only tools get an empty one —
+/// their parameters still describe the shape).
+fn catalog_json(schemas: &[ToolSchema]) -> String {
+    let descriptions: std::collections::HashMap<String, String> =
+        ToolAggregator::get_curated_ecosystem_tools()
+            .iter()
+            .map(|tool| (tool.name.clone(), tool.description.clone()))
+            .collect();
+    let tools: Vec<serde_json::Value> = schemas
+        .iter()
+        .map(|schema| {
             serde_json::json!({
-                "app_id": tool.app_id,
-                "tool_name": tool.name,
-                "description": tool.description,
-                "risk_tier": tool.risk_tier,
-                "parameters": tool.parameters,
+                "app_id": schema.app_id,
+                "tool_name": schema.tool_name,
+                "description": descriptions.get(&schema.tool_name).map_or("", String::as_str),
+                "risk_tier": schema.risk_tier,
+                "parameters": schema.parameters_schema,
             })
         })
         .collect();
@@ -2309,9 +2375,10 @@ async fn generate_plan_via_model(
     model_id: &str,
     goal: &str,
     validator: &TaskSheetValidator,
+    catalog: &str,
     max_repairs: u32,
 ) -> Result<TaskSheet, CoreError> {
-    let prompt = PlannerPromptBuilder::build_prompt(goal, &catalog_json(), None);
+    let prompt = PlannerPromptBuilder::build_prompt(goal, catalog, None);
     let mut messages = vec![Message {
         role: Role::User,
         content: prompt,
@@ -2370,38 +2437,55 @@ async fn generate_plan_via_model(
 
 #[cfg(test)]
 fn build_plan_sheet(payload: &GeneratePlanPayload) -> TaskSheet {
-    build_template_sheet(&payload.user_goal, &live_catalog())
+    build_template_sheet(&payload.user_goal, &curated_tool_schemas())
 }
 
-/// Catalog-resolved template plan (task 17.44). Every step references a real
-/// tool from the live catalog; steps whose tool is not installed are dropped,
-/// and the remaining steps are re-indexed with dependencies remapped.
-fn build_template_sheet(goal: &str, catalog: &HashSet<String>) -> TaskSheet {
+/// One template step: an `{app, capability}` declaration resolved against
+/// the live catalog at plan time (17.44), with the curated tool name/tier
+/// as fallback when the app was not live-probed or no longer advertises
+/// the capability.
+struct TemplateStepSpec {
+    app_id: &'static str,
+    capability: &'static str,
+    fallback_tool: &'static str,
+    fallback_tier: u8,
+    arguments: serde_json::Value,
+    diff_summary: &'static str,
+}
+
+/// Catalog-resolved template plan (task 17.44). Steps declare
+/// `{app, capability}` and resolve to the concrete tool a sibling app
+/// actually advertises (live `tools/list` via `live_tool_schemas`, curated
+/// fallback); resolved name AND risk tier come from the catalog entry.
+/// Steps that resolve to nothing are dropped; the rest are re-indexed.
+fn build_template_sheet(goal: &str, schemas: &[ToolSchema]) -> TaskSheet {
     let goal_lower = goal.to_ascii_lowercase();
     let is_system = goal_lower.contains("system")
         || goal_lower.contains("disk")
         || goal_lower.contains("cache")
         || goal_lower.contains("tune");
 
-    let (title, summary, raw_steps) = if is_system {
+    let (title, summary, specs) = if is_system {
         (
             "System Maintenance & Cache Optimization",
-            "Captures network telemetry, then purges package caches upon confirmation",
+            "Inspects live network connections, then purges package caches upon confirmation",
             vec![
-                (
-                    "nwp",
-                    "nwp.network.capture_packets",
-                    serde_json::json!({}),
-                    1,
-                    "Inspects live network packets and telemetry",
-                ),
-                (
-                    "atp",
-                    "atp.system.clean_package_cache",
-                    serde_json::json!({ "older_than_days": 7 }),
-                    3,
-                    "Purges package caches older than 7 days (impact inspected first)",
-                ),
+                TemplateStepSpec {
+                    app_id: "nwp",
+                    capability: "connections",
+                    fallback_tool: "nwp.network.capture_packets",
+                    fallback_tier: 1,
+                    arguments: serde_json::json!({}),
+                    diff_summary: "Inspects live network connections and telemetry",
+                },
+                TemplateStepSpec {
+                    app_id: "atp",
+                    capability: "clean_package_cache",
+                    fallback_tool: "atp.system.clean_package_cache",
+                    fallback_tier: 3,
+                    arguments: serde_json::json!({ "older_than_days": 7 }),
+                    diff_summary: "Purges package caches older than 7 days (impact inspected first)",
+                },
             ],
         )
     } else {
@@ -2409,48 +2493,55 @@ fn build_template_sheet(goal: &str, catalog: &HashSet<String>) -> TaskSheet {
             "Tutorial Screencast Assembly",
             "Records a screen demo, cleans the vocal take, and cuts the timeline",
             vec![
-                (
-                    "ssp",
-                    "ssp.capture.start_recording",
-                    serde_json::json!({ "durationSecs": 60 }),
-                    1,
-                    "Starts a 60 second screen recording",
-                ),
-                (
-                    "alp",
-                    "alp.audio.cleanup_preset",
-                    serde_json::json!({ "preset": "voice_isolate" }),
-                    2,
-                    "Applies a Voice Isolation cleanup preset to the vocal track",
-                ),
-                (
-                    "eep",
-                    "eep.timeline.cut_interval",
-                    serde_json::json!({ "rippleCut": true }),
-                    2,
-                    "Applies ripple cuts to the EEP timeline",
-                ),
+                TemplateStepSpec {
+                    app_id: "ssp",
+                    capability: "start_recording",
+                    fallback_tool: "ssp.capture.start_recording",
+                    fallback_tier: 1,
+                    arguments: serde_json::json!({ "durationSecs": 60 }),
+                    diff_summary: "Starts a 60 second screen recording",
+                },
+                TemplateStepSpec {
+                    app_id: "alp",
+                    capability: "cleanup_preset",
+                    fallback_tool: "alp.audio.cleanup_preset",
+                    fallback_tier: 2,
+                    arguments: serde_json::json!({ "preset": "voice_isolate" }),
+                    diff_summary: "Applies a Voice Isolation cleanup preset to the vocal track",
+                },
+                TemplateStepSpec {
+                    app_id: "eep",
+                    capability: "cut_interval",
+                    fallback_tool: "eep.timeline.cut_interval",
+                    fallback_tier: 2,
+                    arguments: serde_json::json!({ "rippleCut": true }),
+                    diff_summary: "Applies ripple cuts to the EEP timeline",
+                },
             ],
         )
     };
 
-    // Keep only steps whose tool exists in the live catalog; re-index.
-    let mut kept: Vec<(&str, &str, serde_json::Value, u8, &str)> = Vec::new();
-    for (app, tool, args, tier, diff) in raw_steps {
-        if catalog.contains(tool) {
-            kept.push((app, tool, args, tier, diff));
-        }
-    }
-
     let mut steps = Vec::new();
-    for (new_idx, (app, tool, args, tier, diff)) in kept.into_iter().enumerate() {
+    for spec in specs {
+        let resolved = resolve_capability(spec.app_id, spec.capability, schemas)
+            .map(|schema| (schema.tool_name.clone(), schema.risk_tier))
+            .or_else(|| {
+                schemas
+                    .iter()
+                    .any(|schema| schema.tool_name == spec.fallback_tool)
+                    .then(|| (spec.fallback_tool.to_string(), spec.fallback_tier))
+            });
+        let Some((tool_name, risk_tier)) = resolved else {
+            continue;
+        };
+        let step_index = u32::try_from(steps.len()).unwrap_or(0);
         steps.push(TaskSheetStep {
-            step_index: u32::try_from(new_idx).unwrap_or(0),
-            app_id: app.to_string(),
-            tool_name: tool.to_string(),
-            arguments: args,
-            risk_tier: tier,
-            diff_summary: diff.to_string(),
+            step_index,
+            app_id: spec.app_id.to_string(),
+            tool_name,
+            arguments: spec.arguments,
+            risk_tier,
+            diff_summary: spec.diff_summary.to_string(),
             depends_on: vec![],
         });
     }
@@ -2466,14 +2557,18 @@ pub async fn cmd_plan_generate(
 ) -> Result<PlanActiveResponse, CoreError> {
     let db = state.inner();
     let arbiter = SafetyArbiter::default();
-    let validator = build_plan_validator();
+    // One live catalog for validator, planner prompt and templates (17.44):
+    // curated schemas merged with tools probed from each app's real --mcp.
+    let schemas = live_tool_schemas().await;
+    let validator = build_plan_validator(&schemas);
+    let catalog = catalog_json(&schemas);
     let template_mode = payload.mode.as_deref() == Some("template");
 
     // Template mode, or no usable model → catalog-resolved template (17.44).
     // Model mode → GBNF-constrained planner over the live catalog (17.42).
     let (sheet, mode, model_usable) = if template_mode {
         (
-            build_template_sheet(&payload.user_goal, &live_catalog()),
+            build_template_sheet(&payload.user_goal, &schemas),
             "template",
             false,
         )
@@ -2483,12 +2578,14 @@ pub async fn cmd_plan_generate(
                 let goal = db
                     .get_mission(payload.mission_id)?
                     .map_or_else(|| payload.user_goal.clone(), |m| m.user_goal);
-                match generate_plan_via_model(&*engine, &model_id, &goal, &validator, 2).await {
+                match generate_plan_via_model(&*engine, &model_id, &goal, &validator, &catalog, 2)
+                    .await
+                {
                     Ok(plan) => (plan, "model", true),
                     Err(err) => {
                         tracing::warn!(target: "starship_ipc", "Model planner failed, using template: {err}");
                         (
-                            build_template_sheet(&payload.user_goal, &live_catalog()),
+                            build_template_sheet(&payload.user_goal, &schemas),
                             "template",
                             false,
                         )
@@ -2496,7 +2593,7 @@ pub async fn cmd_plan_generate(
                 }
             }
             None => (
-                build_template_sheet(&payload.user_goal, &live_catalog()),
+                build_template_sheet(&payload.user_goal, &schemas),
                 "template",
                 false,
             ),
@@ -3808,14 +3905,15 @@ mod planner_tests {
 
     #[test]
     fn catalog_json_lists_tools() {
-        let json = catalog_json();
+        let schemas = curated_tool_schemas();
+        let json = catalog_json(&schemas);
         assert!(json.contains("tool_name"));
-        assert!(!live_tool_schemas().is_empty());
+        assert!(!schemas.is_empty());
     }
 
     #[test]
     fn validator_rejects_unknown_tool() {
-        let validator = build_plan_validator();
+        let validator = build_plan_validator(&curated_tool_schemas());
         let plan = PlannerPromptBuilder::parse_llm_plan(&valid_plan_json()).expect("parse");
         assert!(validator.validate(&plan).is_ok());
         let bad = serde_json::json!({
@@ -3828,12 +3926,12 @@ mod planner_tests {
 
     #[test]
     fn template_uses_only_catalog_tools() {
-        let catalog = live_catalog();
-        let sheet = build_template_sheet("clean my system caches", &catalog);
+        let schemas = curated_tool_schemas();
+        let sheet = build_template_sheet("clean my system caches", &schemas);
         assert_ne!(sheet.steps.len(), 0);
         for step in &sheet.steps {
             assert!(
-                catalog.contains(&step.tool_name),
+                schemas.iter().any(|s| s.tool_name == step.tool_name),
                 "template referenced unknown tool {}",
                 step.tool_name
             );
@@ -3842,16 +3940,43 @@ mod planner_tests {
 
     #[test]
     fn template_drops_steps_without_catalog_tool() {
-        let empty = std::collections::HashSet::new();
-        let sheet = build_template_sheet("record a demo", &empty);
+        let sheet = build_template_sheet("record a demo", &[]);
         assert_eq!(sheet.steps.len(), 0);
+    }
+
+    #[test]
+    fn template_resolves_capability_against_live_names() {
+        // A probed sibling renamed its tool: capability resolution must
+        // prefer the live name/tier over the curated fallback (17.44).
+        let mut schemas = curated_tool_schemas();
+        schemas.push(ToolSchema::new(
+            "nwp",
+            "nwp.connections",
+            1,
+            serde_json::json!({ "type": "object", "properties": {} }),
+        ));
+        let sheet = build_template_sheet("check my system", &schemas);
+        let nwp_step = sheet
+            .steps
+            .iter()
+            .find(|step| step.app_id == "nwp")
+            .expect("nwp step resolved");
+        assert_eq!(nwp_step.tool_name, "nwp.connections");
+        assert_eq!(
+            resolve_capability("atp", "clean_package_cache", &schemas)
+                .map(|s| s.tool_name.as_str()),
+            Some("atp.system.clean_package_cache")
+        );
+        assert!(resolve_capability("ghost", "status", &schemas).is_none());
     }
 
     #[tokio::test]
     async fn model_planner_accepts_valid_plan() {
         let engine = ScriptedEngine::new(vec![&valid_plan_json()]);
-        let validator = build_plan_validator();
-        let plan = generate_plan_via_model(&engine, "m", "clean caches", &validator, 2)
+        let schemas = curated_tool_schemas();
+        let validator = build_plan_validator(&schemas);
+        let catalog = catalog_json(&schemas);
+        let plan = generate_plan_via_model(&engine, "m", "clean caches", &validator, &catalog, 2)
             .await
             .expect("plan");
         assert_eq!(plan.steps.len(), 1);
@@ -3865,8 +3990,10 @@ mod planner_tests {
             "steps": [ { "step_index": 0, "app_id": "ghost", "tool_name": "ghost.tool", "arguments": {}, "risk_tier": 1, "diff_summary": "d", "depends_on": [] } ]
         }).to_string();
         let engine = ScriptedEngine::new(vec![&bad, &valid_plan_json()]);
-        let validator = build_plan_validator();
-        let plan = generate_plan_via_model(&engine, "m", "clean caches", &validator, 2)
+        let schemas = curated_tool_schemas();
+        let validator = build_plan_validator(&schemas);
+        let catalog = catalog_json(&schemas);
+        let plan = generate_plan_via_model(&engine, "m", "clean caches", &validator, &catalog, 2)
             .await
             .expect("plan after repair");
         assert_eq!(plan.steps.len(), 1);

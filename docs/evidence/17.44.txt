@@ -1,21 +1,31 @@
-=== TASK 17.44 — CATALOG-RESOLVED TEMPLATES (ATP VERIFIED) ===
+=== TASK 17.44 — CATALOG-RESOLVED TEMPLATES: DYNAMIC RESOLUTION ===
 Date: 2026-12-12
 
-WHAT IS VERIFIED
-- Template steps emit the real ATP/NWP tool names (tuneup.scan_junk,
-  atp.system.clean_package_cache, nwp.network.capture_packets) instead of
-  disk.scan / cache.purge_all; curated catalog contains tuneup.*.
-- Against the REAL ATP binary (/usr/bin/agentic-tuneup-pro --mcp):
-  * tools/list advertises tuneup.scan_junk (Tier 1) and
-    atp.system.clean_package_cache (Tier 3) among 13 tools.
-  * tuneup.scan_junk executed end to end (2026-12-12): OK in 1.75 s,
-    returned real categories with totalFiles/totalReclaimableBytes and
-    per-rule matched_paths — no invented numbers.
-  * tuneup.get_health executed via `cargo xtask app-contract atp`: OK 82 ms.
+CHANGES (starship-control)
+- Templates now declare `{app, capability}` specs (e.g. atp/"clean_package_cache",
+  nwp/"connections", ssp/"start_recording", alp/"cleanup_preset",
+  eep/"cut_interval") instead of literal tool names.
+- `live_tool_schemas()` merges the curated catalog with tools probed live at
+  plan time from each discovered app's real `--mcp` surface
+  (`starship_mcp::probe_stdio_tools`, 3 s bound, parallel). Probed entries win
+  (name + risk tier) on conflicts; unprobeable apps keep curated entries.
+- `resolve_capability` prefers exact final-segment matches, then substring.
+  Unresolved capabilities fall back to the curated tool only if present in
+  the merged catalog; otherwise the step is dropped (existing behavior).
+- The same live catalog feeds the plan validator and the planner prompt
+  (`catalog_json(&schemas)`), so model plans also validate against live
+  tools. NWP template capability updated to the real `nwp.connections` tool.
 
-REMAINING
-- Dynamic {app, capability} resolution against live sibling tools/list at
-  plan time stays blocked on 17.36 for SSP/EEP/ALP/NWP (no working --mcp
-  yet — see docs/evidence/17.36.txt). ATP resolves today.
+VERIFICATION
+  $ cargo test -p starship-control template_resolves_capability_against_live_names
+    ... ok (live name nwp.connections wins over curated fallback)
+  $ cargo test -p starship-mcp probe_stdio_tools_returns_advertised_tools
+    ... ok
+  $ cargo test --workspace                                      263 passed / 0 failed / 1 ignored
+  $ cargo xtask app-contract atp                               PASS (live probe source)
+    (SSP/ALP/NWP/EEP probes pass against their PR builds — see 17.36;
+    installed /usr/bin binaries predate those PRs and probe-fail to the
+    curated fallback until the apps ship releases.)
 
-RESULT: PARTIAL — ATP end-to-end proven; dynamic resolution awaits 17.36.
+RESULT: PASS — dynamic {app, capability} resolution implemented and tested;
+live effect materializes per-app as PRs merge/release (17.36 remainder).

@@ -20,8 +20,8 @@ pub use registry::{iso8601_utc, now_utc, scan_and_sync_manifests};
 pub use router::HybridExecutionRouter;
 pub use security::SecurityVerifier;
 pub use verify::{
-    AppClassification, AppContractReport, VerificationResult, run_app_contract, verify_all,
-    verify_app,
+    AppClassification, AppContractReport, VerificationResult, probe_stdio_tools, run_app_contract,
+    verify_all, verify_app,
 };
 
 #[cfg(test)]

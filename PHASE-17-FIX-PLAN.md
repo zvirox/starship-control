@@ -137,7 +137,7 @@
   * **EEP:** add an adapter exposing its existing bridge (`command_list`, `doc_inspect`, …) as `initialize`, `starship/hello`, `tools/list`, `tools/call`.
   * **ATP:** already works; publish its real tool catalog as the source of truth (see 17.44).
   * *Verify:* `xtask app_contract` green for each app on a machine with the app installed; results go into the README support table (no MOCK-ONLY claims without evidence).
-  * *Status 2026-12-12:* harness implemented (`cargo xtask app-contract <appId> [--binary <path>]`); **ATP PASS** against the real binary (13 tools, `tuneup.get_health` OK); **SSP PASS** on its new `--mcp` build in [zvirox/screen-studio-pro#1](https://github.com/zvirox/screen-studio-pro/pull/1) (9 tools; installed package flips when SSP releases it). EEP/ALP/NWP FAIL measured (see `docs/evidence/17.36.txt`); their sibling-repo PRs remain.
+  * *Status 2026-12-12:* harness implemented (`cargo xtask app-contract <appId> [--binary <path>]`); contract **PASS for all five apps** — ATP against the installed binary (13 tools), SSP/ALP/NWP/EEP against their PR builds ([SSP #1](https://github.com/zvirox/screen-studio-pro/pull/1), [ALP #5](https://github.com/zvirox/audio-labs-pro/pull/5), [NWP #2](https://github.com/zvirox/net-watch-pro/pull/2), [EEP #7](https://github.com/zvirox/easy-edits-pro/pull/7)). Remaining: merge PRs + release so installed binaries pass without overrides (see `docs/evidence/17.36.txt`).
 
 ---
 
@@ -149,7 +149,7 @@
 - [x] **17.42 Planner uses the model.** `cmd_plan_generate` calls the validated LLM planner (12.1–12.4) with the live tool catalog using the selected model; templates are used only when the user chooses **Template mode** or no model is usable (and the UI says so). Delete the `contains("disk")` keyword branches.
   * *Verify:* with a mock engine, the plan contains tools that exist in the catalog; an unknown tool is rejected with `plan.unknown_tool`.
 - [x] **17.43 UI wiring.** **Run**, **Pause**, **Abort** buttons; timeline and progress driven by real events; retry and fallback markers from `mission_events`; recovery card after a crash; step results shown from the real tool output.
-- [ ] **17.44 Catalog-resolved templates (R14) — partial.** Template steps now emit the real tools that ATP/NWP advertise (`tuneup.scan_junk`, `atp.system.clean_package_cache`, `nwp.network.capture_packets`) instead of `disk.scan` / `cache.purge_all`, and the curated catalog contains `tuneup.*`. ATP verified end to end against the real binary (`tuneup.scan_junk` OK in 1.75 s with real reclaimable bytes; `docs/evidence/17.44.txt`). Remaining: declare `{app, capability}` and resolve against live sibling-app `tools/list` at plan time (blocked on 17.36 contracts for SSP/EEP/ALP/NWP).
+- [x] **17.44 Catalog-resolved templates (R14).** Template steps declare `{app, capability}` and resolve against live sibling-app `tools/list` at plan time (`probe_stdio_tools` merged over the curated catalog, probed entries win); curated names are fallback only. ATP verified end to end against the real binary (`tuneup.scan_junk` OK in 1.75 s; `docs/evidence/17.44.txt`). Live effect per app follows its 17.36 PR merge/release.
   * *Verify:* diagnostics pipeline against a real ATP run executes `tuneup.scan_junk` end to end (evidence attached).
 
 ---

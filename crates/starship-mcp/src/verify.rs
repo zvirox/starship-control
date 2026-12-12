@@ -136,6 +136,18 @@ async fn probe_socket(
         .map_err(|_| timeout_err("handshake"))?
 }
 
+/// Probes a binary's stdio MCP surface and returns its advertised tools
+/// (17.44 dynamic catalog resolution). Bounded by `timeout`; the child is
+/// killed on drop. Errors are typed `CoreError`s — callers treat failure
+/// as "app not live-probed", never as an invented tool list.
+pub async fn probe_stdio_tools(
+    bin: &str,
+    timeout: Duration,
+) -> Result<Vec<starship_plugin::PluginTool>, starship_core::CoreError> {
+    let hello = probe_stdio(bin, timeout).await?;
+    Ok(hello.tools)
+}
+
 async fn probe_stdio(
     bin: &str,
     timeout: Duration,
@@ -439,7 +451,7 @@ mod tests {
                id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\": *\\([0-9][0-9]*\\).*/\\1/p')\n\
                [ -z \"$id\" ] && id=0\n\
                case \"$line\" in\n\
-                 *starship/hello*) printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"appId\":\"stub\",\"name\":\"Stub App\",\"version\":\"9.9\",\"tools\":[]}}\\n' \"$id\" ;;\n\
+                 *starship/hello*) printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"appId\":\"stub\",\"name\":\"Stub App\",\"version\":\"9.9\",\"tools\":[{\"name\":\"stub.health\",\"description\":\"h\",\"riskTier\":1,\"parameters\":{\"type\":\"object\",\"properties\":{}}}]}}\\n' \"$id\" ;;\n\
                  *tools/list*) printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"tools\":[{\"name\":\"stub.health\",\"description\":\"h\",\"riskTier\":1,\"parameters\":{\"type\":\"object\",\"properties\":{}}}]}}\\n' \"$id\" ;;\n\
                  *tools/call*) printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"ok\":true}}\\n' \"$id\" ;;\n\
                esac\n\
@@ -477,6 +489,18 @@ mod tests {
             result.reason
         );
         assert!(result.reason.contains("stdio"), "reason: {}", result.reason);
+    }
+
+    #[tokio::test]
+    async fn probe_stdio_tools_returns_advertised_tools() {
+        let tmp = TempDir::new().unwrap();
+        let bin = write_stdio_stub(tmp.path());
+        let tools = probe_stdio_tools(bin.to_str().unwrap(), Duration::from_secs(5))
+            .await
+            .expect("probe should succeed against the stub");
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0].name, "stub.health");
+        assert_eq!(tools[0].risk_tier, 1);
     }
 
     #[tokio::test]
