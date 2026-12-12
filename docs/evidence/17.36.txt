@@ -20,7 +20,11 @@ MEASURED RESULTS (2026-12-12)
   mcp.deserialization_error: GUI startup text on stdout.)
 - eep: FAIL — /usr/bin/easy-edits-pro --mcp handshake timed out
   (mcp.handshake_timeout). EEP still needs its bridge adapter.
-- alp: FAIL — /usr/bin/audio-labs-pro --mcp handshake timed out.
+- alp: PASS on the new build — desktop `--mcp` dispatch implemented in
+  zvirox/audio-labs-pro#5 (headless Observe-tier stdio via alp-session
+  facade, starship/hello, PluginTool-compatible parameters/riskTier):
+  handshake v0.1.0-beta.11, tools/list = 47 tools, safe call
+  `project_info` OK. Installed /usr/bin package predates the PR.
 - nwp: FAIL — /usr/bin/net-watch-pro --mcp handshake timed out.
 
 VERIFICATION
@@ -30,9 +34,10 @@ VERIFICATION
     app-contract atp: PASS
 
 REMAINING (sibling repos)
-- ALP/NWP: implement --mcp stdio via starship-plugin + manifest/socket.
+- NWP: implement --mcp stdio via starship-plugin + manifest/socket.
 - EEP: adapter exposing its existing bridge as MCP.
 - SSP: PR #1 open (above); merge + release flips the installed binary.
+- ALP: PR #5 open (above); merge + release flips the installed binary.
 - ATP: DONE (contract green above); keep green in its CI.
 
-RESULT: PARTIAL — harness + ATP + SSP (PR) done; ALP/NWP/EEP remain.
+RESULT: PARTIAL — harness + ATP + SSP/ALP (PRs) done; NWP/EEP remain.
