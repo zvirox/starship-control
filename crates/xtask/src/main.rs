@@ -248,28 +248,43 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     if args.len() >= 3 && (args[1] == "app-contract" || args[1] == "app_contract") {
         let app_id = &args[2];
+        // Optional `--binary <path>` overrides discovery (test a fresh build
+        // before it is packaged/installed to /usr/bin).
+        let binary_override = args
+            .windows(2)
+            .find(|w| w[0] == "--binary")
+            .map(|w| w[1].clone());
         let roots = starship_mcp::discovery::DiscoveryRoots::detect();
         let known = starship_mcp::discovery::known_apps();
         let discovered = starship_mcp::discovery::discover(&roots, &known);
-        let Some(app) = discovered.iter().find(|a| &a.app_id == app_id) else {
+        let app = discovered.iter().find(|a| &a.app_id == app_id);
+        if app.is_none() && binary_override.is_none() {
             println!("app-contract {app_id}: FAIL — app not discovered on this machine");
             std::process::exit(1);
+        }
+        let (binary_owned, source_label) = if let Some(path) = &binary_override {
+            (path.clone(), "override".to_string())
+        } else {
+            let app = app.expect("app present when no override");
+            let Some(found) = app
+                .binary_path
+                .as_deref()
+                .filter(|b| !b.is_empty() && Path::new(b).exists())
+            else {
+                println!(
+                    "app-contract {app_id}: FAIL — no installed binary found (source: {})",
+                    app.source.label()
+                );
+                std::process::exit(1);
+            };
+            (found.to_string(), app.source.label().to_string())
         };
-        let Some(binary) = app
-            .binary_path
-            .as_deref()
-            .filter(|b| !b.is_empty() && Path::new(b).exists())
-        else {
-            println!(
-                "app-contract {app_id}: FAIL — no installed binary found (source: {})",
-                app.source.label()
-            );
+        if !Path::new(&binary_owned).exists() {
+            println!("app-contract {app_id}: FAIL — binary not found: {binary_owned}");
             std::process::exit(1);
-        };
-        println!(
-            "app-contract {app_id}: binary {binary} (source: {})",
-            app.source.label()
-        );
+        }
+        let binary = binary_owned.as_str();
+        println!("app-contract {app_id}: binary {binary} (source: {source_label})");
         match starship_mcp::run_app_contract(binary, std::time::Duration::from_secs(15)).await {
             Ok(report) => {
                 println!(

@@ -182,9 +182,11 @@ pub async fn run_app_contract(
         .await
         .map_err(|_| timeout_err("tools/list"))??;
 
+    // Safe = read-only tiers (0 = status probes in SSP's convention,
+    // 1 = safe in Starship's) with no required parameters.
     let safe_tool = tools
         .iter()
-        .find(|tool| tool.risk_tier == 1 && tool_requires_nothing(&tool.parameters))
+        .find(|tool| tool.risk_tier <= 1 && tool_requires_nothing(&tool.parameters))
         .map(|tool| tool.name.clone());
 
     let (safe_call_ok, safe_call_error, latency_ms) = match &safe_tool {
@@ -212,7 +214,7 @@ pub async fn run_app_contract(
         }
         None => (
             false,
-            Some("no Tier-1 tool with no required parameters to call safely".to_string()),
+            Some("no Tier-0/1 tool with no required parameters to call safely".to_string()),
             0,
         ),
     };

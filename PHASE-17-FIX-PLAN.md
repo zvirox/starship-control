@@ -137,7 +137,7 @@
   * **EEP:** add an adapter exposing its existing bridge (`command_list`, `doc_inspect`, …) as `initialize`, `starship/hello`, `tools/list`, `tools/call`.
   * **ATP:** already works; publish its real tool catalog as the source of truth (see 17.44).
   * *Verify:* `xtask app_contract` green for each app on a machine with the app installed; results go into the README support table (no MOCK-ONLY claims without evidence).
-  * *Status 2026-12-12:* harness implemented (`cargo xtask app-contract <appId>`); **ATP PASS** against the real binary (13 tools, `tuneup.get_health` OK). SSP/EEP/ALP/NWP FAIL measured (see `docs/evidence/17.36.txt`); their sibling-repo PRs remain.
+  * *Status 2026-12-12:* harness implemented (`cargo xtask app-contract <appId> [--binary <path>]`); **ATP PASS** against the real binary (13 tools, `tuneup.get_health` OK); **SSP PASS** on its new `--mcp` build in [zvirox/screen-studio-pro#1](https://github.com/zvirox/screen-studio-pro/pull/1) (9 tools; installed package flips when SSP releases it). EEP/ALP/NWP FAIL measured (see `docs/evidence/17.36.txt`); their sibling-repo PRs remain.
 
 ---
 

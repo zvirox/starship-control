@@ -11,8 +11,13 @@ MEASURED RESULTS (2026-12-12)
 - atp: PASS — /usr/bin/agentic-tuneup-pro (manifest), handshake reports
   "Agentic Tuneup Pro v0.1.0", tools/list = 13 tools, safe call
   `tuneup.get_health` OK in 82 ms. Exit 0.
-- ssp: FAIL — /usr/bin/screen-studio-pro `--mcp` emits non-JSON on stdout
-  (mcp.deserialization_error). SSP still needs a real --mcp stdio mode.
+- ssp: PASS on the new build — `--mcp` stdio implemented in SSP PR
+  zvirox/screen-studio-pro#1 (API v1.17.0): handshake v0.1.0-beta.11,
+  tools/list = 9 tools, safe call `ssp.capture.status` OK (headless:true).
+  Verified via `cargo xtask app-contract ssp --binary <debug build>`.
+  The installed /usr/bin package predates the PR and still fails until
+  SSP ships a release containing it. (Before the PR it failed with
+  mcp.deserialization_error: GUI startup text on stdout.)
 - eep: FAIL — /usr/bin/easy-edits-pro --mcp handshake timed out
   (mcp.handshake_timeout). EEP still needs its bridge adapter.
 - alp: FAIL — /usr/bin/audio-labs-pro --mcp handshake timed out.
@@ -25,8 +30,9 @@ VERIFICATION
     app-contract atp: PASS
 
 REMAINING (sibling repos)
-- SSP/ALP/NWP: implement --mcp stdio via starship-plugin + manifest/socket.
+- ALP/NWP: implement --mcp stdio via starship-plugin + manifest/socket.
 - EEP: adapter exposing its existing bridge as MCP.
+- SSP: PR #1 open (above); merge + release flips the installed binary.
 - ATP: DONE (contract green above); keep green in its CI.
 
-RESULT: PARTIAL — harness + ATP done; 4 sibling PRs remain open.
+RESULT: PARTIAL — harness + ATP + SSP (PR) done; ALP/NWP/EEP remain.
