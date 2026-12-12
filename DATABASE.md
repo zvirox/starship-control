@@ -2,7 +2,7 @@
 
 **Version:** 1.1 · **Date:** 2026-11-25  
 **Authority chain:** `PRD.md` (scope, safety requirements) → `ARCHITECTURE.md` (§7 data principles) → **this file (schema & persistence law)**  
-**Rule:** Defines all SQLite schemas, embedded migrations (`0001`–`0006` in `crates/starship-db/src/migrations/`), table definitions, foreign keys, constraints, and query patterns. No product code is written as part of this document.
+**Rule:** Defines all SQLite schemas, embedded migrations (`0001`–`0012` in `crates/starship-db/src/migrations/`), table definitions, foreign keys, constraints, and query patterns. No product code is written as part of this document.
 
 ---
 
@@ -135,6 +135,8 @@ Versioned execution plans decomposed from user goals.
 | `approved_at` | `TEXT` | `NULL` | Timestamp of user consent. |
 | `created_at` | `TEXT` | `NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))` | Plan creation timestamp. |
 | `updated_at` | `TEXT` | `NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))` | Status update timestamp. |
+| `planner_mode` | `TEXT` | `NOT NULL DEFAULT 'template'` | *(0012)* Which planner produced the plan: `'model'` (real LLM planner) or `'template'`. Reloaded plans report this instead of a fabricated value. |
+| `model_usable` | `INTEGER` | `NOT NULL DEFAULT 0` | *(0012)* `1` only when a usable model produced the plan; `0` for template fallback. |
 
 ---
 
@@ -353,6 +355,22 @@ count), and `ts_ms` is assigned by the database at insert time.
 | `tokens_out` | `INTEGER` | `NOT NULL DEFAULT 0` | Count of non-empty streamed chunks. |
 | `tokens_per_sec` | `REAL` | `NOT NULL DEFAULT 0` | `tokens_out` / measured seconds. |
 | `error_code` | `TEXT` | `NULL` | Canonical error code when the stream failed. |
+
+### 3.18 `app_trust` — Sub-Application Binary Trust (Migration `0011`)
+
+Trust-on-first-use record for headless/stdio sub-app binaries (task 17.35). A row is
+written only when the user approves the binary; the router refuses to execute any
+binary whose current path and SHA-256 do not exactly match the stored row.
+
+| Column | SQLite Type | Constraints | Description |
+|---|---|---|---|
+| `app_id` | `TEXT` | `PRIMARY KEY` | Sub-application identifier. |
+| `binary_path` | `TEXT` | `NOT NULL` | Absolute path that was approved. |
+| `sha256` | `TEXT` | `NOT NULL` | SHA-256 of the approved binary. |
+| `trusted_at` | `TEXT` | `NOT NULL`, ISO-8601 UTC | When the approval was recorded. |
+
+Revoking trust deletes the row; the next launch/call requires re-approval. A hash or
+path change invalidates trust without deleting the row, so the UI can explain why.
 
 ---
 

@@ -38,7 +38,7 @@
 
 ## Phase 1 — Dual Inference Engine (Local GGUF & Cloud APIs)
 
-> **Goal:** Real-time token streaming in Cockpit from both local GGUF models (`llama-cpp-2`) and cloud streaming endpoints (`reqwest` SSE).
+> **Goal:** Real-time token streaming in Cockpit from local GGUF models (managed `llama-server` sidecar, Path A) and cloud streaming endpoints (`reqwest` SSE).
 
 - [x] **1.1 Unified `InferenceEngine` Trait (`starship-infer`)**
   - Define `InferenceEngine` async trait returning a pinned `Stream<Item = Result<ChatChunk, CoreError>>`.
@@ -48,16 +48,16 @@
   - Implemented OpenAI-compatible SSE client (`OpenAiClient`, supporting OpenAI & OpenRouter), Anthropic Claude SSE client (`AnthropicClient`), and Google Gemini streaming client (`GeminiClient`).
   - Wired `SecretVault` (`enc_v1:<hex>` encryption at rest + scrubbing) in `provider_configs` SQLite storage (`starship-db/src/models.rs`, verified in `docs/evidence/10.7.txt`). *(Optional Linux Secret Service daemon integration deferred).*
   - *Verify:* Cloud SSE dispatchers compile and secret-vault roundtrip & canary-scrubbing tests pass.
-- [ ] **1.3 Local GGUF Engine Integration (`llama-cpp-2`)** *(Partial — Native Bindings Pending)*
-  - [x] Hardware detection (`HardwareCapabilities`), VRAM capacity probes, live `LocalInferenceGuard` headroom checks, and contextual/GBNF tasksheet response generation in `LocalGgufRunner`.
-  - [ ] Wire native `llama-cpp-2` C++ GGUF bindings into `starship-infer/Cargo.toml` and `runner.rs` (currently `LocalGgufRunner` synthesizes responses without executing real GGUF weights).
-  - *Verify:* Guard & runner tests pass; real on-device weight sampling remains pending.
+- [x] **1.3 Local GGUF Engine Integration (Path A: managed `llama-server` sidecar)**
+  - [x] Hardware detection (`HardwareCapabilities`), VRAM capacity probes, and live `LocalInferenceGuard` headroom checks.
+  - [x] `LocalGgufRunner` manages a real `llama-server` child (`local/sidecar.rs`): locate/verify the runtime, spawn per model, wait for `/health`, stream through the OpenAI-compatible endpoint, and kill on stop/crash. In-process `llama-cpp-2` bindings remain an optional later path.
+  - *Verify:* Sidecar lifecycle/protocol tests pass; real-weight sampling requires `llama-server` + a cached GGUF and is covered by the Manual Test Checklist.
 - [x] **1.4 Streaming Token & Thought UI**
   - Author Cockpit chat message canvas with real-time token rendering, code syntax highlighting, and expandable `<thought>` blocks.
   - Emit `evt://token/stream` and `evt://thought/stream` from Rust core to webview.
   - *Verify:* Visual verification of streamed responses in Cockpit with latency timer (`mono-sm`).
 
-**Definition of Done (Phase 1):** ✅ Cloud providers stream markdown and reasoning traces in Cockpit; local GGUF is a hardware/VRAM-guarded facade until 1.3 wires native `llama-cpp-2` weights.
+**Definition of Done (Phase 1):** ✅ Cloud providers stream markdown and reasoning traces in Cockpit; local GGUF streams through the managed `llama-server` sidecar when the runtime and a GGUF model are present (native in-process bindings optional).
 
 ---
 

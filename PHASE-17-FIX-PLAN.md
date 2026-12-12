@@ -8,6 +8,9 @@
 >
 > **Correction to the earlier audit:** it described the local GGUF engine as real. It is not. `crates/starship-infer/src/local/runner.rs::stream_chat` returns canned, keyword-matched text, and no llama.cpp dependency exists anywhere in the workspace. Cloud clients (OpenAI-compatible, Anthropic, Gemini) are real HTTP clients.
 
+> **Implementation status (2026-12-04, uncommitted WIP).** The canned local text is gone; local GGUF now runs through the managed `llama-server` sidecar (Path A, `local/sidecar.rs`), with in-process `llama-cpp-2` left as an optional later path. Verification currently green: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` (254 passed / 0 failed / 1 ignored, 27 suites), `npm run typecheck`, `npm run lint`, `npm run check:linear`, and `cargo xtask check-no-fakes`.
+> Still open before Phase 17 can be called done: dynamic `{app, capability}` resolution driven by sibling-app `tools/list` (`17.36`/`17.44`), real `llama-server` + GGUF and live-provider runs, `17.52`/`17.53`, archived `16.6` release evidence, and Manual Test Checklist T1–T12 with screenshots.
+
 ---
 
 ## 0. Rules for Phase 17
@@ -45,7 +48,7 @@
 
 ## 2. Phase 17A — Remove Every Fake
 
-- [ ] **17.0 Confirm root causes.** For each R1–R15, add a line to `docs/evidence/17.0.txt`: file, line, `CONFIRMED` or `DIFFERENT (explain)`. Amend this plan if any differ.
+- [x] **17.0 Confirm root causes.** For each R1–R15, add a line to `docs/evidence/17.0.txt`: file, line, `CONFIRMED` or `DIFFERENT (explain)`. Amend this plan if any differ.
 - [x] **17.1 Delete production simulation (R1).**
   * Remove `simulate_tool_call` from `starship-mcp/src/router.rs`. When no socket or binary works, return `CoreError::mcp("mcp.app_unavailable", retryable=false, …)` with `details: {appId, checked: [socketPath, binaryPath], reason}`.
   * Move the simulation to `starship-mock-app` (already exists) and to `#[cfg(feature="demo")]` with a visible **DEMO** badge and `simulated: true` in every result.
@@ -115,7 +118,7 @@
 
 ## 5. Phase 17D — Real App Discovery (Plugin Scan)
 
-- [ ] **17.30 Multi-source discovery (R11).** New `starship-mcp/src/discovery/` scanning, in order:
+- [x] **17.30 Multi-source discovery (R11).** New `starship-mcp/src/discovery/` scanning, in order:
   1. Manifest dir `$XDG_DATA_HOME/starship/plugins/*.json` (apps that integrate the plugin SDK).
   2. Executables on `PATH`, `~/.local/bin`, `/usr/local/bin`, `/usr/bin`, `/opt/*/bin`, `~/Applications` (AppImage).
   3. `.desktop` files in `$XDG_DATA_DIRS/applications` and `~/.local/share/applications` (parse `Exec=`, `Name=`, `Version`).
@@ -123,12 +126,12 @@
   5. Live sockets in the bridge dir (`$XDG_RUNTIME_DIR/starship/bridges/*.sock`).
   * Known-app table: `app_id → binary-name aliases`, e.g. `eep: [easy-edits-pro]`, `ssp: [screen-studio-pro, screenstudio-pro]`, `alp: [audio-labs-pro]`, `nwp: [net-watch-pro]`, `atp: [agentic-tuneup-pro]`. Confirm real names from each repo's `tauri.conf.json` `productName` / `mainBinaryName`.
   * *Verify:* test with a temp `HOME`/`PATH` containing stub binaries, a `.desktop` file, and a socket → all found, each tagged with its source.
-- [ ] **17.31 Verify, don't assume.** For each candidate run `<bin> --version` (2 s timeout, killed after) and the MCP probe (`starship/hello`). Classify as `mcp_ready`, `bridge_incompatible` (EEP's custom bridge), `binary_only`, `not_installed`, with a plain reason shown in the UI plus a suggested action (e.g. "Update to v0.2 for MCP support").
+- [x] **17.31 Verify, don't assume.** For each candidate run `<bin> --version` (2 s timeout, killed after) and the MCP probe (`starship/hello`). Classify as `mcp_ready`, `bridge_incompatible` (EEP's custom bridge), `binary_only`, `not_installed`, with a plain reason shown in the UI plus a suggested action (e.g. "Update to v0.2 for MCP support").
   * *Verify:* classification test table using the stub apps from `starship-mock-app`.
-- [ ] **17.32 Remove seeded fake manifests.** Delete `seed_default_manifests_if_needed` and the placeholder `binary_path`/`version` values. Keep the known-app catalog separate from the installed list: the UI shows **Installed / Not installed (download link)**, never invented entries.
-- [ ] **17.33 Fix timestamps (R12).** Replace `chrono_like_now` with real UTC (`time` or `chrono`) or SQLite `strftime`. Test with a fixed clock.
-- [ ] **17.34 Rescan.** A **Rescan** button plus `evt://topology/changed`, driven by a file watcher (`notify`) on the manifest and bridge dirs and a 30 s low-priority poll. UI shows scan time and sources checked.
-- [ ] **17.35 Trust prompt.** Newly found binaries go through the existing trust-on-first-use flow (10.5) before any tool call.
+- [x] **17.32 Remove seeded fake manifests.** Delete `seed_default_manifests_if_needed` and the placeholder `binary_path`/`version` values. Keep the known-app catalog separate from the installed list: the UI shows **Installed / Not installed (download link)**, never invented entries.
+- [x] **17.33 Fix timestamps (R12).** Replace `chrono_like_now` with real UTC (`time` or `chrono`) or SQLite `strftime`. Test with a fixed clock.
+- [x] **17.34 Rescan.** A **Rescan** button plus `evt://topology/changed`, driven by a file watcher (`notify`) on the manifest and bridge dirs and a 30 s low-priority poll. UI shows scan time and sources checked.
+- [x] **17.35 Trust prompt.** Newly found binaries go through the existing trust-on-first-use flow (10.5) before any tool call.
 - [ ] **17.36 Sibling-app integration (separate repos; tracked here).** Per app, one PR + contract test `cargo xtask app_contract <appId>` (handshake, `tools/list`, one safe `tools/call`):
   * **SSP, ALP, NWP:** implement `--mcp` stdio using `starship-plugin`, write the manifest on start, create the bridge socket when the GUI runs.
   * **EEP:** add an adapter exposing its existing bridge (`command_list`, `doc_inspect`, …) as `initialize`, `starship/hello`, `tools/list`, `tools/call`.
@@ -139,20 +142,20 @@
 
 ## 6. Phase 17E — Wire the Mission Runner (use the engines you built)
 
-- [ ] **17.40 `MissionRunner` (R13).** In `starship-core/src/executor/runner.rs`, compose the existing parts: load plan → validate against the **live** tool catalog → `Scheduler` DAG → per step: `AdmissionController` → approval gate (Tier 2/3 wait for `cmd_plan_approve_step`, argument-bound) → `LeaseSupervisor` → `HybridExecutionRouter` with timeout → progress via `ProgressAggregator` → `RetryPolicy` / `FallbackEngine` → checkpoint/quarantine/rollback → every transition written to `mission_events` → `Governor` pause/resume. Crash recovery on startup (11.9).
-- [ ] **17.41 IPC.** `cmd_mission_run`, `cmd_mission_pause`, `cmd_mission_resume`, `cmd_mission_abort`, `cmd_mission_restart_step`; events `evt://mission/progress`, `evt://step/state`, `evt://mission/fallback`.
+- [x] **17.40 `MissionRunner` (R13).** In `starship-core/src/executor/runner.rs`, compose the existing parts: load plan → validate against the **live** tool catalog → `Scheduler` DAG → per step: `AdmissionController` → approval gate (Tier 2/3 wait for `cmd_plan_approve_step`, argument-bound) → `LeaseSupervisor` → `HybridExecutionRouter` with timeout → progress via `ProgressAggregator` → `RetryPolicy` / `FallbackEngine` → checkpoint/quarantine/rollback → every transition written to `mission_events` → `Governor` pause/resume. Crash recovery on startup (11.9).
+- [x] **17.41 IPC.** `cmd_mission_run`, `cmd_mission_pause`, `cmd_mission_resume`, `cmd_mission_abort`, `cmd_mission_restart_step`; events `evt://mission/progress`, `evt://step/state`, `evt://mission/fallback`.
   * *Verify (the key test):* an IPC-level integration test starts the real command path against `starship-mock-app` with scenario `crash`, `hang`, and `slow_progress` and asserts final mission state, retry count, fallback record, no leaked lease, and audit entries. Also `kill -9` of the core mid-mission → recovery card on restart.
-- [ ] **17.42 Planner uses the model.** `cmd_plan_generate` calls the validated LLM planner (12.1–12.4) with the live tool catalog using the selected model; templates are used only when the user chooses **Template mode** or no model is usable (and the UI says so). Delete the `contains("disk")` keyword branches.
+- [x] **17.42 Planner uses the model.** `cmd_plan_generate` calls the validated LLM planner (12.1–12.4) with the live tool catalog using the selected model; templates are used only when the user chooses **Template mode** or no model is usable (and the UI says so). Delete the `contains("disk")` keyword branches.
   * *Verify:* with a mock engine, the plan contains tools that exist in the catalog; an unknown tool is rejected with `plan.unknown_tool`.
-- [ ] **17.43 UI wiring.** **Run**, **Pause**, **Abort** buttons; timeline and progress driven by real events; retry and fallback markers from `mission_events`; recovery card after a crash; step results shown from the real tool output.
-- [ ] **17.44 Catalog-resolved templates (R14).** Template steps declare `{app, capability}` (e.g. `atp / scan_junk`) and resolve to the real tool name from `tools/list` at plan time; if unresolved, the plan is invalid with a clear reason. Update `pipeline_diagnostics` to use ATP's real tools.
+- [x] **17.43 UI wiring.** **Run**, **Pause**, **Abort** buttons; timeline and progress driven by real events; retry and fallback markers from `mission_events`; recovery card after a crash; step results shown from the real tool output.
+- [ ] **17.44 Catalog-resolved templates (R14) — partial.** Template steps now emit the real tools that ATP/NWP advertise (`tuneup.scan_junk`, `atp.system.clean_package_cache`, `nwp.network.capture_packets`) instead of `disk.scan` / `cache.purge_all`, and the curated catalog contains `tuneup.*`. Remaining: declare `{app, capability}` and resolve against live sibling-app `tools/list` at plan time (blocked on 17.36 contracts).
   * *Verify:* diagnostics pipeline against a real ATP run executes `tuneup.scan_junk` end to end (evidence attached).
 
 ---
 
 ## 7. Phase 17F — "Is it working?" Diagnostics & Engine Console
 
-- [ ] **17.50 Diagnostics page** (Settings → Diagnostics) with **Run all checks**. Each row shows PASS / FAIL / SKIPPED plus the real reason and a fix hint:
+- [x] **17.50 Diagnostics page** (Settings → Diagnostics) with **Run all checks**. Each row shows PASS / FAIL / SKIPPED plus the real reason and a fix hint:
   1. Database opens, migrations current.
   2. **Apps:** per known app — found (source, path, version), identity check, MCP handshake, `tools/list` count, one safe Tier-1 call and its latency.
   3. **Providers:** key present, **Test connection**, model count, last refresh.
@@ -160,7 +163,7 @@
   5. **Cloud model:** send "reply with OK" to the selected model; show the reply and latency.
   6. Health sampler live values; governor state; disk space.
   * Also expose as CLI `starship-control --self-test --json`, and **Export report**.
-- [ ] **17.51 Engine Console.** A live panel (and `--engine-log`) listing real events with timestamps: IPC commands, router path chosen (`socket` / `stdio` / `unavailable`), tool call args (secrets redacted) and results, token stream stats, provider requests (URL host and status only), governor decisions. Each event labeled with its true source; a global **DEMO** banner appears if the demo feature is on.
+- [x] **17.51 Engine Console.** A live panel (and `--engine-log`) listing real events with timestamps: IPC commands, router path chosen (`socket` / `stdio` / `unavailable`), tool call args (secrets redacted) and results, token stream stats, provider requests (URL host and status only), governor decisions. Each event labeled with its true source; a global **DEMO** banner appears if the demo feature is on.
 - [ ] **17.52 Status bar truth.** The header shows real state: selected model and provider (with a ✓/✗ from the last test), number of apps `mcp_ready`, and health state. No static labels.
 - [ ] **17.53 First-run checklist.** On first launch show actionable setup: choose or download a model or add an API key → discover apps → run Diagnostics.
 

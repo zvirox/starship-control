@@ -3,7 +3,7 @@
 **Version:** 1.2 · **Date:** 2026-11-27
 **Continues:** `PLAN.md` (Phases 0–8). This file defines **Phases 9–16**; the next phase is [**`PHASE-17-FIX-PLAN.md`**](PHASE-17-FIX-PLAN.md) (17A–17F).
 **Authority chain:** `PRD.md` → `ARCHITECTURE.md` → `DESIGN.md` (locked Linear UI) → `DATABASE.md` → `API.md` → `PLAN.md` → **this file**.
-**Status:** Phases 9–15 verified complete; Phase 16 done except `16.6` (CI container packaging + signing evidence). Phase 17 is tracked in `PHASE-17-FIX-PLAN.md` (not started). UI style finalized & locked on `DESIGN.md` v2.1, merged to `main`. Evidence: `docs/evidence/9.0.txt`–`16.8.txt` (all task files present).
+**Status:** Phases 9–15 verified complete; Phase 16 done except `16.6` (CI container packaging + signing evidence). Phase 17 is tracked in `PHASE-17-FIX-PLAN.md` (in progress: 17A–17F implemented; DoD verification, real-model/provider runs and sibling-app integration still open). UI style finalized & locked on `DESIGN.md` v2.1, merged to `main`. Evidence: `docs/evidence/9.0.txt`–`16.8.txt` (all task files present).
 
 **Release policy:** No release timeline or concrete release milestone. Publishing a `v*` tag and pushing packages is optional and solely the maintainer's decision — when and which release to push. Phases and checklists describe verification, not a ship date.
 

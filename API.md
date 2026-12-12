@@ -40,7 +40,7 @@ Every error returned by a command or emitted over an error event strictly matche
 - **Database & Storage (`db.*`):** `db.read_failed`, `db.write_failed`, `db.constraint_violation`, `db.migration_failed`, `db.audit_tampered`.
 - **IPC & Window (`ipc.*`):** `ipc.invalid_payload`, `ipc.bad_state`, `ipc.window_not_found`, `ipc.cycle_detected`.
 - **Pipeline (`pipeline.*`):** `pipeline.telemetry_required` (no real CET data — record a session or load a sidecar first).
-- **Planner & Schema (`plan.*`):** `plan.invalid_schema`, `plan.cycle_detected`, `plan.unknown_tool`, `plan.unknown_app`, `plan.args_invalid`, `plan.duplicate_step_index`, `plan.self_dependency`, `plan.missing_dependency`, `plan.max_steps_exceeded`, `plan.max_tier3_exceeded`, `plan.invalid_risk_tier`, `plan.empty_plan`, `plan.empty_goal`, `planner.unsupported_version`.
+- **Planner & Schema (`plan.*`):** `plan.invalid_schema`, `plan.cycle_detected`, `plan.unknown_tool`, `plan.unknown_app`, `plan.args_invalid`, `plan.duplicate_step_index`, `plan.self_dependency`, `plan.missing_dependency`, `plan.max_steps_exceeded`, `plan.max_tier3_exceeded`, `plan.invalid_risk_tier`, `plan.empty_plan`, `plan.empty_goal`, `plan.not_found`, `plan.empty`, `plan.step_not_found`, `plan.step_mismatch`, `planner.unsupported_version`.
 - **Executor & Recovery (`exec.*`):** `exec.step_timeout`, `exec.stalled`, `exec.replan_exhausted`, `exec.rollback_failed`.
 
 ---
@@ -109,7 +109,25 @@ at 6 turns.
 - **`cmd_mission_get_timeline`** — Returns event-sourced `mission_events` trace entries for Timeline/replay views.
 - **`cmd_mission_replay`** / **`cmd_mission_delete`** — Replays or deletes mission records.
 
-*(Note: `cmd://mission_abort` and `cmd://hud_set_pinned` are not registered in the current IPC surface.)*
+#### Mission Execution Control (Phase 17E)
+
+The runner is wired to the real `HybridExecutionRouter`; every transition is persisted to
+`mission_events` in the replayable schema (`mission_transition` / `step_transition`).
+
+- **`cmd_mission_run{missionId}`** — Validates the active plan's steps against the live curated
+  tool catalog, then executes them in dependency order in the background. Errors:
+  `plan.not_found`, `plan.empty`, `plan.unknown_tool`.
+- **`cmd_mission_pause{missionId}`** — Sets the mission's control token; the runner stops at the
+  next step boundary and persists `paused`.
+- **`cmd_mission_resume{missionId}`** — Resumes from the plan: steps already recorded `success`
+  are skipped, remaining steps are re-scheduled.
+- **`cmd_mission_abort{missionId}`** — Sets the abort flag; the current step is allowed to settle
+  and the mission ends `aborted`.
+- **`cmd_mission_restart_step{missionId, stepId}`** — Resets one plan step to `pending` and
+  resumes the mission, so the step is genuinely re-executed. Rejects a step that does not
+  belong to the mission (`plan.step_mismatch`).
+
+Identical plan/step fields are also exposed in `app/src/types/ipc.ts`.
 
 ---
 
@@ -306,6 +324,21 @@ Updates overload detector thresholds.
 * **Payload:** `OverloadThresholds` JSON object.
 * **Success Output:** Updated `OverloadThresholds` JSON object.
 
+### 2.7 Diagnostics & Engine Console (Phase 17F)
+
+#### `cmd_diagnostics_run_all`
+Runs every diagnostic check against real system state: SQLite integrity, discovered
+apps/binaries, each configured provider (a live model-list probe, not just a stored
+key), the `llama-server` runtime, each local GGUF file, and a fresh health sample.
+* **Payload:** `{}`
+* **Success Output:** `DiagnosticCheck[]`, each `{id, label, status: "pass"|"fail"|"skip", detail, fixHint}`.
+  Missing components report `skip`, never a fabricated `pass`.
+
+#### `cmd_diagnostics_export`
+Same checks as `cmd_diagnostics_run_all`, wrapped for attachment to a bug report.
+* **Payload:** `{}`
+* **Success Output:** `{ "generatedAt": "<ISO-8601 UTC>", "checks": DiagnosticCheck[] }`.
+
 ---
 
 ## 3. Real-Time Push Events (`evt://...`)
@@ -408,7 +441,10 @@ Emitted whenever an individual sensor trips an overload threshold or recovery ru
 
 ### 3.9 Additional Implemented Events
 - **`evt://stream/finished`** & **`evt://stream/error`** — Completion/error lifecycle for active chat streams.
-- **`evt://mission/progress`** & **`evt://step/state`** — Live step state transitions, progress percentages, and ETA updates.
+- **`evt://mission/progress`** — `MissionProgressSnapshot` (camelCase, numeric `missionId`, `missionProgress`, `stepProgress`, `elapsedMs`, `etaRange`, `isStalled`). Progress is throttled by the backend, never invented.
+- **`evt://step/state`** — `StepStatePayload` (`missionId`, `stepId`, `stepIndex`, `state`, `failureClass`, `error`, `attempt`).
+- **`evt://mission/state`** — Mission lifecycle transition `{missionId, state, event}` where `state` is one of `planning`, `ready`, `running`, `paused`, `succeeded`, `partially_succeeded`, `failed`, `aborted`.
+- **`evt://mission/fallback`** — The `FallbackDecision` chosen when a step is degraded to a lower rung.
 - **`evt://download/complete`** & **`evt://download/error`** — Terminal states for Hugging Face GGUF weight transfers.
 - **`evt://tray/state_changed`** — Logical tray state transitions (`Idle`, `Running`, `Waiting`, `Overloaded`).
 - **`evt://infer/metrics`** — One measured inference request after the stream ends; carries the same record as `cmd_infer_metrics_history`.

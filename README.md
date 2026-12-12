@@ -121,7 +121,7 @@ You can run open AI models completely offline on your own graphics card or proce
 ## Key Features
 
 - **Two Solid Linear Surfaces**: Use the full **Cockpit** (`1280x800`, min `1024x640`) to organize multi-step tasks, view live hardware telemetry, and watch model downloads, or tap `Super+Shift+Space` on Wayland for the compact **Floating HUD** (`420x64`) that stays out of your way.
-- **Offline Model Hub & Hardware Guard** *(Native `llama.cpp` runner bindings in progress)*: Search Hugging Face GGUF models inside the app, fetch weights in resumable SHA-256-verified chunks, check live VRAM/RAM headroom, and test local planning flows (currently using the built-in local planner facade until native `llama-cpp-2` bindings land).
+- **Offline Model Hub & Hardware Guard** *(managed `llama-server` sidecar; real-weight verification in progress)*: Search Hugging Face GGUF models inside the app, fetch weights in resumable SHA-256-verified chunks, check live VRAM/RAM headroom, and stream local inference through the managed `llama-server` sidecar when both the runtime and a model are present.
 - **Built-in Model Downloader**: Browse Hugging Face models inside the app, fetch large files in resumable chunks, and verify file integrity automatically.
 - **Optional Cloud Providers**: Connect your own keys for Anthropic Claude, OpenAI, Google Gemini, or OpenRouter whenever you prefer remote models.
 - **Three-Tier Safety Lock**: Looking up stats or reading project status runs right away. Changing files or removing caches pauses at a signed approval prompt so nothing happens behind your back.
@@ -234,7 +234,7 @@ Official Linux releases ship exclusively as native `.deb`, `.rpm`, and `.pkg.tar
 | **Desktop Shell** | Rust + Tauri 2 | Native Cockpit window (`1280x800`), Floating HUD (`420x64`), and OS integration |
 | **Frontend UI** | React 19 + TypeScript + Tailwind CSS v4 | Locked Linear dark/light solid interface (`Inter` + `JetBrains Mono`) with keyboard-first navigation |
 | **Charts and State** | Apache ECharts 6 + Zustand 5 | Real-time CPU/RAM/VRAM telemetry charts and synced cross-window state |
-| **Inference Layer** | Cloud SSE + Hugging Face GGUF Downloader | OpenAI/Anthropic/Gemini/OpenRouter SSE clients, chunked HF downloads, live headroom guard *(native `llama-cpp-2` inference bindings in progress)* |
+| **Inference Layer** | Cloud SSE + Hugging Face GGUF Downloader | OpenAI/Anthropic/Gemini/OpenRouter SSE clients, chunked HF downloads, live headroom guard; local GGUF streams via the managed `llama-server` sidecar (native `llama-cpp-2` bindings optional) |
 | **Storage** | SQLite (WAL mode) + `SecretVault` | Task history, event-sourced timelines, tamper-evident hash-chained audit logs, and encrypted API keys |
 | **App Protocol** | MCP over Unix Sockets (`SO_PEERCRED`) | Authenticated local communication with companion Zvirox tools |
 
