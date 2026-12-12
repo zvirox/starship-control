@@ -1,0 +1,36 @@
+=== TASK 16.6 — PACKAGING VERIFICATION EVIDENCE (ARCHIVED) ===
+Date: 2026-12-12 · Release: v0.1.0-beta.6 (tag b9cc04b)
+
+CI RUN (GitHub Actions 46013482521, conclusion: success)
+  No-Fakes Gate                                            success
+  release / Validate Release Version                       success
+  release / Build & Package (deb, rpm, arch)               success
+  release / Container Test (Ubuntu 22.04)                  success  [Install and verify .deb]
+  release / Container Test (Ubuntu 24.04)                  success  [Install and verify .deb]
+  release / Container Test (Fedora Latest)                 success  [Install and verify .rpm]
+  release / Container Test (Arch Linux Latest)             success  [Install and verify .pkg.tar.zst]
+  release / Publish Official GitHub Release                success
+  (per-format matrix jobs show "skipped" because the combined
+  Build & Package (deb, rpm, arch) job superseded them.)
+
+ASSET DIGESTS (cross-checked 2026-12-12 against gh release assets)
+  SHA256SUMS      sha256 6b2385c2cfbfe6b5a4be4dbf235f03b6cd806595b03d8e3f65b25273ca1981c1  (matches GitHub asset digest)
+  SHA256SUMS.sig  sha256 e628f2bfe5597cfdf9f7162b3961cdbe98c5edf3b15d0c8bff03f037d91d3b2b  (matches GitHub asset digest)
+  .deb            3561d5453db702ff027ea47b0ebc6c6f48a9b1e0243b93141d750b0e3c8e25c7 (downloaded and re-hashed locally: match)
+  .rpm            92a651aa94cc3004004b2d1e6020b0c13001b20d228482dd88e1224da37f43dc (matches SHA256SUMS)
+  .pkg.tar.zst    35b6b6d3c74d5cda6db0392687dd990847db4e623cc10579d5c5c46375d3d648 (matches SHA256SUMS)
+
+GPG SIGNATURE — LIMITATION
+  SHA256SUMS.sig is an Ed25519 detached signature (keyid B1A2D32E4AEC7C94,
+  fingerprint D16C7C68264FE9553A05BF15B1A2D32E4AEC7C94, made 2026-11-27).
+  The publisher public key is not in this repo and is not published to
+  keys.openpgp.org or keyserver.ubuntu.com (recv-keys: "No data"), so
+  `gpg --verify` cannot complete on a third-party machine today:
+    gpg: Signature made 2026-11-27 using EDDSA key D16C...C94
+    gpg: Can't check signature: No public key
+  The signature was produced by CI (Bundle Checksums & Signatures job in
+  the same successful run). To finish 16.6: publish the public key
+  (repo docs/ or a keyserver) and record a clean `gpg --verify` output here.
+
+RESULT: PARTIAL — packaging + container install + digests verified and
+archived; GPG verification blocked on publishing the release public key.
