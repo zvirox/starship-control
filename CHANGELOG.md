@@ -22,6 +22,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Documentation drift:** reconciled `PLAN.md` / `GAP-CLOSURE-PLAN.md` status lines, phase DoD wording and Appendix D checkboxes with the verified codebase; refreshed `9.1`/`9.3` evidence, added the missing `9.2`/`9.4`/`9.5` evidence files, and updated version/branch references in `AUDIT.md` and `docs/release-audit.md`.
 
+## [0.1.0-beta.7] - 2026-12-12
+
+### Added
+
+- **Mission runner wiring (17.40–17.43)**: `MissionRunner` composed over scheduler/admission/approval/retry/fallback with canonical `mission_transition`/`step_transition` persistence; `cmd_mission_run/pause/resume/abort/restart_step` IPC with argument-bound Tier 2/3 approval; timeline UI driven by real progress/state events with a failed-step recovery card. Router crash/hang/slow-progress/recovery scenarios run against the real mock process.
+- **Real app discovery + trust (17.30–17.35)**: multi-source scan (manifests, PATH/desktop, bridge sockets), bounded `--version`/MCP probes classifying `mcp_ready`/`bridge_incompatible`/`binary_only`/`not_installed`, file-watcher rescan, and TOFU binary trust (`app_trust`, migration 0011) enforced at the tool-call boundary. Socket→stdio verification fallback.
+- **Catalog-resolved templates (17.44)**: template steps declare `{app, capability}` and resolve against live probed `tools/list` at plan time (curated fallback); the live catalog also feeds the LLM planner validator and prompt. Plan provenance persisted (migration 0012).
+- **Diagnostics & engine console (17.50–17.51)**: real per-row checks (database, apps, providers via live probe, local runtime/model, health) with honest skip/fail, report export, and a redacted live engine-event console (also `--engine-log`).
+- **Status-bar truth + first-run checklist (17.52, 17.53)**: header shows selected model, persisted provider test verdict (migration 0013), `mcp_ready` count and health state; first-run checklist completes only from measured setup state.
+- **Sibling `--mcp` contracts (17.36)**: `cargo xtask app-contract <app>`; ATP passes on the installed binary, SSP/ALP/NWP/EEP pass on their new builds (PRs merged Dec 2026).
+- **X11 global shortcut (6.2)** and **rotating disk logging (0.5)**: `XGrabKey` fallback via x11rb for X11 sessions; daily-rotated logs under `$XDG_STATE_HOME/starship-control` with 14-day retention.
+
+### Fixed
+
+- Sidecar health wait no longer treats llama-server's 503 "Loading model" response as ready (real GGUF streams verified end to end).
+- Chat rail/dashboard no longer show hard-coded VRAM/CPU/token values or mislabeled network-throughput-as-token-rate charts; composer no longer auto-selects the seeded `remote_only` model.
+- Containment probes a real `systemd-run` scope (correct `--property=` syntax) and falls back honestly when unavailable.
+
 ## [0.1.0-beta.6] - 2026-11-27
 
 ### Added
