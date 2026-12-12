@@ -1,0 +1,30 @@
+=== TASK 17.52 — STATUS BAR TRUTH ===
+Date: 2026-12-12
+
+CHANGES
+- Migration 0013 persists provider last-test verdicts
+  (`provider_configs.last_test_ok/last_test_at`). `cmd_provider_test_connection`
+  and the save-time auto-discovery record the outcome; saving a new key clears
+  the stale verdict. `cmd_provider_list`/`ProviderInfo` expose
+  `lastTestOk`/`lastTestAt` (null = never tested).
+- New `HeaderStatus` in the TitleBar center shows: selected model name,
+  provider display name with ✓/✗/— from the persisted verdict, the
+  `mcp_ready` app count (live topology scan + `evt://topology/changed`), and
+  the health governor state (`cmd_health_get_snapshot` +
+  `evt://health/state_changed`). Unknowns render as "…" / "unavailable".
+- Sidebar footer no longer hard-codes `<StatusPill label="Local Engine"
+  status="online" />` (or the always-green collapsed dot): it renders the
+  real health state.
+- Stale version fallbacks removed (`0.1.0-beta.1` default in TitleBar and
+  CockpitView): the version tag appears only after the `ipc_hello` handshake.
+
+VERIFICATION
+  $ cargo test -p starship-db provider_test_result_persists_and_key_save_clears_it
+    test provider_test_result_persists_and_key_save_clears_it ... ok
+  $ cargo test -p starship-control provider
+    test_provider_refresh_persists_live_catalog ... ok
+    test_provider_attribution_headers_are_sent ... ok
+  $ npm run typecheck / lint / check:linear                       PASS
+  $ cargo test --workspace                                        256 passed / 0 failed / 1 ignored
+
+RESULT: PASS (wiring + persistence tests); live screenshot is a Manual Test item.

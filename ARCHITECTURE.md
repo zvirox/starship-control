@@ -38,7 +38,7 @@
 | **Protocol / Tooling** | **Model Context Protocol (MCP)** | Official protocol for discovering tools, schemas, resources, and executing actions across sub-apps. |
 | **IPC Transport (Sub-Apps)** | **Linux UNIX Domain Sockets (`SO_PEERCRED`)** | High-speed local IPC verified by kernel UID/binary/manifest checks, replacing TCP/CORS vulnerabilities. |
 | **Desktop Portals** | **`ashpd`** | Async client for `xdg-desktop-portal` (Wayland `GlobalShortcuts` for HUD toggle). |
-| **Database** | **SQLite via `rusqlite` (bundled)** | Zero-admin, ACID-compliant local database with WAL mode, `PRAGMA foreign_keys = ON`, and 12 embedded migrations (`0001`–`0012`). |
+| **Database** | **SQLite via `rusqlite` (bundled)** | Zero-admin, ACID-compliant local database with WAL mode, `PRAGMA foreign_keys = ON`, and 13 embedded migrations (`0001`–`0013`). |
 | **Logging & Diagnostics** | **`tracing` + `tracing-subscriber`** | Structured env-filtered diagnostics (disk rotation appender at `$XDG_STATE_HOME/starship-control/` pending). |
 
 ---

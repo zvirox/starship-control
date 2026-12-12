@@ -120,6 +120,9 @@ pub struct ProviderConfigRecord {
     pub is_enabled: bool,
     pub http_referer: Option<String>,
     pub x_title: Option<String>,
+    /// Outcome of the last connection test (migration 0013); None = never tested.
+    pub last_test_ok: Option<bool>,
+    pub last_test_at: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }

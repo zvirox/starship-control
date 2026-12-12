@@ -414,7 +414,7 @@ impl Database {
         self.with_conn(|conn| {
             let mut stmt = conn.prepare(
                 "SELECT provider_id, display_name, base_url, api_key_encrypted, is_enabled,
-                        http_referer, x_title, created_at, updated_at
+                        http_referer, x_title, created_at, updated_at, last_test_ok, last_test_at
                  FROM provider_configs WHERE provider_id = ?1",
             )?;
 
@@ -429,6 +429,8 @@ impl Database {
                     x_title: row.get(6)?,
                     created_at: row.get(7)?,
                     updated_at: row.get(8)?,
+                    last_test_ok: row.get::<_, Option<i64>>(9)?.map(|v| v == 1),
+                    last_test_at: row.get(10)?,
                 })
             })?;
 
@@ -445,7 +447,7 @@ impl Database {
         self.with_conn(|conn| {
             let mut stmt = conn.prepare(
                 "SELECT provider_id, display_name, base_url, api_key_encrypted, is_enabled,
-                        http_referer, x_title, created_at, updated_at
+                        http_referer, x_title, created_at, updated_at, last_test_ok, last_test_at
                  FROM provider_configs ORDER BY provider_id",
             )?;
             let rows = stmt.query_map([], |row| {
@@ -459,6 +461,8 @@ impl Database {
                     x_title: row.get(6)?,
                     created_at: row.get(7)?,
                     updated_at: row.get(8)?,
+                    last_test_ok: row.get::<_, Option<i64>>(9)?.map(|v| v == 1),
+                    last_test_at: row.get(10)?,
                 })
             })?;
             rows.collect::<Result<Vec<_>, _>>()
@@ -508,8 +512,29 @@ impl Database {
                     base_url = excluded.base_url,
                     api_key_encrypted = COALESCE(excluded.api_key_encrypted, provider_configs.api_key_encrypted),
                     is_enabled = excluded.is_enabled,
+                    -- A newly saved key invalidates any earlier test verdict.
+                    last_test_ok = CASE WHEN excluded.api_key_encrypted IS NOT NULL THEN NULL ELSE provider_configs.last_test_ok END,
+                    last_test_at = CASE WHEN excluded.api_key_encrypted IS NOT NULL THEN NULL ELSE provider_configs.last_test_at END,
                     updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')",
                 params![provider_id, display_name, base_url, armored_key.as_deref(), i32::from(is_enabled)],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Records the outcome of the last connection test for a provider
+    /// (migration 0013), timestamped by SQLite. Drives the header ✓/✗ (17.52).
+    pub fn record_provider_test_result(
+        &self,
+        provider_id: &str,
+        ok: bool,
+    ) -> Result<(), CoreError> {
+        self.with_conn(|conn| {
+            conn.execute(
+                "UPDATE provider_configs
+                 SET last_test_ok = ?1, last_test_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+                 WHERE provider_id = ?2",
+                params![i64::from(ok), provider_id],
             )?;
             Ok(())
         })
@@ -579,5 +604,64 @@ impl Database {
     /// Decrypts an armored API key from the database.
     pub fn decrypt_api_key(armored: &str) -> Result<String, CoreError> {
         starship_core::SecretVault::decrypt_secret(armored, "starship-db-provider-key-salt")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn provider_test_result_persists_and_key_save_clears_it() {
+        let db = Database::open_in_memory().expect("in-memory db");
+        db.set_provider_config(
+            "openrouter",
+            "OpenRouter",
+            "https://openrouter.ai/api/v1",
+            Some("sk-test-key"),
+            true,
+        )
+        .expect("save provider");
+
+        // Never tested yet: no verdict may be shown.
+        let cfg = db
+            .get_provider_config("openrouter")
+            .expect("load")
+            .expect("config");
+        assert_eq!(cfg.last_test_ok, None);
+        assert_eq!(cfg.last_test_at, None);
+
+        db.record_provider_test_result("openrouter", true)
+            .expect("record ok");
+        let cfg = db
+            .get_provider_config("openrouter")
+            .expect("load")
+            .expect("config");
+        assert_eq!(cfg.last_test_ok, Some(true));
+        assert!(cfg.last_test_at.is_some(), "verdict must be timestamped");
+
+        db.record_provider_test_result("openrouter", false)
+            .expect("record fail");
+        let cfg = db
+            .get_provider_config("openrouter")
+            .expect("load")
+            .expect("config");
+        assert_eq!(cfg.last_test_ok, Some(false));
+
+        // Saving a fresh key invalidates the stale verdict.
+        db.set_provider_config(
+            "openrouter",
+            "OpenRouter",
+            "https://openrouter.ai/api/v1",
+            Some("sk-new-key"),
+            true,
+        )
+        .expect("save new key");
+        let cfg = db
+            .get_provider_config("openrouter")
+            .expect("load")
+            .expect("config");
+        assert_eq!(cfg.last_test_ok, None);
+        assert_eq!(cfg.last_test_at, None);
     }
 }

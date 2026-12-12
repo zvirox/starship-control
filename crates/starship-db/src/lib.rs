@@ -40,7 +40,8 @@ const MIGRATION_0009: &str = include_str!("migrations/0009_model_discovery.sql")
 const MIGRATION_0010: &str = include_str!("migrations/0010_provider_headers.sql");
 const MIGRATION_0011: &str = include_str!("migrations/0011_app_trust.sql");
 const MIGRATION_0012: &str = include_str!("migrations/0012_plan_provenance.sql");
-const CURRENT_SCHEMA_VERSION: u32 = 12;
+const MIGRATION_0013: &str = include_str!("migrations/0013_provider_test_result.sql");
+const CURRENT_SCHEMA_VERSION: u32 = 13;
 
 #[derive(Debug, Clone)]
 pub struct Database {
@@ -446,6 +447,28 @@ impl Database {
                         "db.migration_failed",
                         false,
                         format!("Failed to set user_version to 12: {e}"),
+                        None,
+                    )
+                })?;
+        }
+
+        if current_version < 13 {
+            info!(target: "starship_db", "Applying migration 0013_provider_test_result.sql");
+            conn.execute_batch(MIGRATION_0013).map_err(|e| {
+                CoreError::db(
+                    "db.migration_failed",
+                    false,
+                    format!("Failed to execute migration 0013: {e}"),
+                    None,
+                )
+            })?;
+
+            conn.execute_batch("PRAGMA user_version = 13;")
+                .map_err(|e| {
+                    CoreError::db(
+                        "db.migration_failed",
+                        false,
+                        format!("Failed to set user_version to 13: {e}"),
                         None,
                     )
                 })?;

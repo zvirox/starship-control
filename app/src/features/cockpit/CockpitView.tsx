@@ -39,6 +39,10 @@ import { ActionApprovalCard } from "../../components/cockpit/ActionApprovalCard"
 import { AuditLogView } from "../../components/cockpit/AuditLogView";
 import { PipelineWorkflowView } from "../../components/cockpit/PipelineWorkflowView";
 import { MissionTimelineView } from "../../components/cockpit/MissionTimelineView";
+import {
+  HeaderStatus,
+  headerStatusFor,
+} from "../../components/cockpit/HeaderStatus";
 import { MissionHistoryView } from "../../components/cockpit/MissionHistoryView";
 import { SystemsDashboardView } from "../../components/cockpit/SystemsDashboardView";
 import type {
@@ -51,6 +55,11 @@ import type {
   ApprovalNeededEvent,
   ApproveStepResponse,
   RejectStepResponse,
+  ProviderInfo,
+  HealthState,
+  HealthSnapshotResponse,
+  HealthStateChangedEvent,
+  ListAppsResponse,
 } from "../../types/ipc";
 
 type CockpitTab =
@@ -97,6 +106,11 @@ export const CockpitView: React.FC = () => {
   const [approvalGate, setApprovalGate] = useState<ApprovalNeededEvent | null>(
     null
   );
+  // Live header status (17.52): provider test verdicts, mcp_ready count and
+  // health governor state. `null` means "not measured yet" — never faked.
+  const [providers, setProviders] = useState<ProviderInfo[]>([]);
+  const [appsReady, setAppsReady] = useState<number | null>(null);
+  const [healthState, setHealthState] = useState<HealthState | null>(null);
 
   const handleSelectModel = useCallback(
     async (model: ModelRecord) => {
@@ -168,6 +182,68 @@ export const CockpitView: React.FC = () => {
       }
     }
     initHandshake();
+  }, []);
+
+  // Header status (17.52): measured values only. Failures leave the
+  // `null` ("…"/unavailable) state in place instead of inventing a value.
+  useEffect(() => {
+    let cancelled = false;
+    const unlistens: (() => void)[] = [];
+
+    const loadProviders = async () => {
+      try {
+        const list = await invoke<ProviderInfo[]>("cmd_provider_list");
+        if (!cancelled) setProviders(list);
+      } catch (err) {
+        console.warn("cmd_provider_list failed:", err);
+      }
+    };
+    const loadAppsReady = async () => {
+      try {
+        const res = await invoke<ListAppsResponse>("cmd_topology_list_apps");
+        if (!cancelled) {
+          setAppsReady(
+            res.apps.filter((a) => a.classification === "mcp_ready").length,
+          );
+        }
+      } catch (err) {
+        console.warn("cmd_topology_list_apps failed:", err);
+      }
+    };
+    const loadHealth = async () => {
+      try {
+        const snap = await invoke<HealthSnapshotResponse>(
+          "cmd_health_get_snapshot",
+        );
+        if (!cancelled) setHealthState(snap.state);
+      } catch (err) {
+        console.warn("cmd_health_get_snapshot failed:", err);
+      }
+    };
+
+    void loadProviders();
+    void loadAppsReady();
+    void loadHealth();
+
+    listen<HealthStateChangedEvent>(
+      "evt://health/state_changed",
+      (event) => {
+        if (!cancelled) setHealthState(event.payload.currentState);
+      },
+    )
+      .then((fn) => unlistens.push(fn))
+      .catch((e: unknown) => console.warn("Health listener failed:", e));
+    listen("evt://topology/changed", () => {
+      void loadAppsReady();
+      void loadProviders();
+    })
+      .then((fn) => unlistens.push(fn))
+      .catch((e: unknown) => console.warn("Topology listener failed:", e));
+
+    return () => {
+      cancelled = true;
+      unlistens.forEach((fn) => fn());
+    };
   }, []);
 
   const loadMissions = useCallback(async () => {
@@ -367,7 +443,17 @@ export const CockpitView: React.FC = () => {
       {/* 0. Window TitleBar (40px, Section 1 spec) */}
       <TitleBar
         title="Starship Control"
-        version={systemInfo?.version ?? "0.1.0-beta.1"}
+        version={systemInfo?.version ?? ""}
+        statusNode={
+          <HeaderStatus
+            data={headerStatusFor(
+              activeModel,
+              providers,
+              appsReady,
+              healthState,
+            )}
+          />
+        }
         icon={
           <img
             src="/logo.png"
@@ -391,13 +477,40 @@ export const CockpitView: React.FC = () => {
           footer={
             !sidebarCollapsed ? (
               <div className="flex items-center justify-between px-1 py-1 text-[12px] text-[var(--text-muted)]">
-                <StatusPill label="Local Engine" status="online" />
+                {/* Real health governor state (17.52) — never a hard-coded
+                    "online" label. */}
+                <StatusPill
+                  label={
+                    healthState ? `Health ${healthState}` : "Health unavailable"
+                  }
+                  status={
+                    healthState === "normal"
+                      ? "online"
+                      : healthState === "critical"
+                        ? "alert"
+                        : healthState
+                          ? "warning"
+                          : "idle"
+                  }
+                />
               </div>
             ) : (
               <div className="flex justify-center py-1">
                 <span
-                  className="size-2 rounded-full bg-[var(--accent-green)]"
-                  title="Local Engine Online"
+                  className={`size-2 rounded-full ${
+                    healthState === "normal"
+                      ? "bg-[var(--accent-green)]"
+                      : healthState === "critical"
+                        ? "bg-[var(--accent-red)]"
+                        : healthState
+                          ? "bg-[var(--accent-amber)]"
+                          : "bg-[var(--text-faint)]"
+                  }`}
+                  title={
+                    healthState
+                      ? `Health ${healthState}`
+                      : "Health unavailable"
+                  }
                 />
               </div>
             )

@@ -5,16 +5,20 @@ import { ThemeToggle } from "./ThemeToggle";
 
 export interface TitleBarProps {
   title?: string;
+  /** Shown only when provided by the backend handshake; never invented. */
   version?: string;
   icon?: React.ReactNode;
   className?: string;
+  /** Live status content for the center header region (task 17.52). */
+  statusNode?: React.ReactNode;
 }
 
 export const TitleBar: React.FC<TitleBarProps> = ({
   title = "Starship Control",
-  version = "0.1.0-beta.1",
+  version = "",
   icon,
   className = "",
+  statusNode,
 }) => {
   const [isMaximized, setIsMaximized] = useState(false);
 
@@ -104,12 +108,15 @@ export const TitleBar: React.FC<TitleBarProps> = ({
         )}
       </div>
 
-      {/* Center: empty drag region (double-click toggles maximize) */}
+      {/* Center: live header status (17.52) inside the drag region
+          (double-click toggles maximize) */}
       <div
         data-tauri-drag-region
         onDoubleClick={handleToggleMaximize}
-        className="flex-1 h-full min-w-8 cursor-default"
-      />
+        className="flex flex-1 h-full min-w-8 items-center justify-center px-2 cursor-default"
+      >
+        {statusNode}
+      </div>
 
       {/* Right: theme toggle, divider, minimize, maximize/restore, close (#E5484D on hover) */}
       <div className="flex items-center gap-1 shrink-0">

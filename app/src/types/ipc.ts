@@ -245,6 +245,9 @@ export interface ProviderInfo {
   baseUrl: string;
   isEnabled: boolean;
   hasKey: boolean;
+  /** Last connection-test verdict; null = never tested (17.52). */
+  lastTestOk: boolean | null;
+  lastTestAt: string | null;
 }
 
 export interface ProviderIdPayload {

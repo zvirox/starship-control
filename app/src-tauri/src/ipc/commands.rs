@@ -689,11 +689,22 @@ pub async fn cmd_provider_config_set(
         payload.x_title.as_deref(),
     )?;
     info!(target: "starship_ipc", provider_id = %payload.provider_id, "Provider config saved");
-    if payload.api_key.is_some()
-        && payload.is_enabled
-        && let Err(err) = refresh_provider_models(state.inner(), &payload.provider_id).await
-    {
-        warn!(target: "starship_ipc", provider_id = %payload.provider_id, "Auto model discovery failed: {err}");
+    if payload.api_key.is_some() && payload.is_enabled {
+        // The save-time discovery doubles as a connection test; persist its
+        // verdict for the header status (17.52).
+        let ok = match refresh_provider_models(state.inner(), &payload.provider_id).await {
+            Ok(_) => true,
+            Err(err) => {
+                warn!(target: "starship_ipc", provider_id = %payload.provider_id, "Auto model discovery failed: {err}");
+                false
+            }
+        };
+        if let Err(err) = state
+            .inner()
+            .record_provider_test_result(&payload.provider_id, ok)
+        {
+            warn!(target: "starship_ipc", provider_id = %payload.provider_id, "Failed to persist provider test result: {err}");
+        }
     }
     Ok(true)
 }
@@ -707,6 +718,9 @@ pub struct ProviderInfoResponse {
     pub base_url: String,
     pub is_enabled: bool,
     pub has_key: bool,
+    /// Last connection-test verdict (migration 0013); None = never tested.
+    pub last_test_ok: Option<bool>,
+    pub last_test_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -848,6 +862,8 @@ pub fn cmd_provider_list(
             display_name: c.display_name,
             base_url: c.base_url,
             is_enabled: c.is_enabled,
+            last_test_ok: c.last_test_ok,
+            last_test_at: c.last_test_at,
         })
         .collect())
 }
@@ -997,22 +1013,30 @@ pub async fn cmd_provider_test_connection(
     payload: ProviderIdPayload,
 ) -> Result<ProviderTestResponse, CoreError> {
     let started = Instant::now();
-    match refresh_provider_models(state.inner(), &payload.provider_id).await {
-        Ok(models) => Ok(ProviderTestResponse {
+    let response = match refresh_provider_models(state.inner(), &payload.provider_id).await {
+        Ok(models) => ProviderTestResponse {
             ok: true,
             latency_ms: i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX),
             model_count: models.len(),
             error_code: None,
             message: format!("{} models loaded", models.len()),
-        }),
-        Err(err) => Ok(ProviderTestResponse {
+        },
+        Err(err) => ProviderTestResponse {
             ok: false,
             latency_ms: i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX),
             model_count: 0,
             error_code: Some(err.code),
             message: err.user_message,
-        }),
+        },
+    };
+    // Persist the verdict so the header can show a truthful ✓/✗ later (17.52).
+    if let Err(err) = state
+        .inner()
+        .record_provider_test_result(&payload.provider_id, response.ok)
+    {
+        warn!(target: "starship_ipc", provider_id = %payload.provider_id, "Failed to persist provider test result: {err}");
     }
+    Ok(response)
 }
 
 #[tauri::command]

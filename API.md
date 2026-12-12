@@ -201,7 +201,7 @@ Generates and activates a cross-app system health inspection and disk cleanup pi
 - **`cmd_model_hf_search`** — Searches Hugging Face Hub API for GGUF repos (`HfModelMetadata[]`).
 - **`cmd_model_hf_download`** — Starts chunked resumable GGUF weight downloads with streaming SHA-256 verification.
 - **`cmd_provider_config_set`** — Stores `SecretVault`-encrypted cloud provider credentials (`openai`, `anthropic`, `gemini`, `openrouter`) in `provider_configs`.
-- **`cmd_provider_list`** / **`cmd_provider_test_connection{providerId}`** / **`cmd_provider_refresh_models{providerId}`** — Lists configured providers (never the key), tests `/models`, and persists the live model catalog.
+- **`cmd_provider_list`** / **`cmd_provider_test_connection{providerId}`** / **`cmd_provider_refresh_models{providerId}`** — Lists configured providers (never the key), tests `/models`, and persists the live model catalog. Provider entries carry `lastTestOk` (`true`/`false`/`null` = never tested) and `lastTestAt`; test verdicts are persisted (migration `0013`) and cleared when a new key is saved. The header status (17.52) renders ✓/✗/— from this verdict.
 - **`cmd_model_test_id{providerId,modelId}`** — Validates a manually entered model id with a one-token call and registers it on success.
 - **`cmd_model_delete{modelId}`** — Deletes a model row and, for local GGUF, its file under the models directory only.
 - **`cmd_model_set_favorite{modelId,favorite}`** / **`cmd_mission_set_model{missionId,modelId}`** — Pins a model and switches a mission's active model.

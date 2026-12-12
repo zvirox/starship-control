@@ -2,7 +2,7 @@
 
 **Version:** 1.1 · **Date:** 2026-11-25  
 **Authority chain:** `PRD.md` (scope, safety requirements) → `ARCHITECTURE.md` (§7 data principles) → **this file (schema & persistence law)**  
-**Rule:** Defines all SQLite schemas, embedded migrations (`0001`–`0012` in `crates/starship-db/src/migrations/`), table definitions, foreign keys, constraints, and query patterns. No product code is written as part of this document.
+**Rule:** Defines all SQLite schemas, embedded migrations (`0001`–`0013` in `crates/starship-db/src/migrations/`), table definitions, foreign keys, constraints, and query patterns. No product code is written as part of this document.
 
 ---
 
@@ -228,6 +228,8 @@ Secure storage for external API endpoints.
 | `is_enabled` | `INTEGER` | `NOT NULL DEFAULT 1` | Check: `is_enabled IN (0, 1)`. |
 | `created_at` | `TEXT` | `NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))` | Creation timestamp. |
 | `updated_at` | `TEXT` | `NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))` | Modification timestamp. |
+| `last_test_ok` | `INTEGER` | `NULL` | *(0013)* Last connection-test verdict (`1`/`0`); `NULL` = never tested. Cleared when a new key is saved. |
+| `last_test_at` | `TEXT` | `NULL` | *(0013)* ISO-8601 UTC when the last test ran. |
 
 ---
 
