@@ -52,17 +52,41 @@ pub struct VerificationResult {
 }
 
 /// Verifies a single discovered app. `timeout` bounds each probe.
+///
+/// Order: live bridge socket first (real GUI session). If the socket exists
+/// but does not speak MCP (e.g. ATP's GUI bridge), fall back to the stdio
+/// `--mcp` probe before declaring `bridge_incompatible` — ATP is the
+/// measured case: its socket refuses `starship/hello` while its stdio
+/// contract passes (see `cargo xtask app-contract atp`).
 pub async fn verify_app(app: &DiscoveredApp, timeout: Duration) -> VerificationResult {
+    let binary = app
+        .binary_path
+        .as_deref()
+        .filter(|b| !b.is_empty())
+        .map(str::to_string);
+
     if let Some(sock) = app.socket_path.as_deref()
         && Path::new(sock).exists()
     {
-        return match probe_socket(sock, timeout).await {
-            Ok(hello) => ready(app, &hello.version, hello.tools.len()),
-            Err(err) => bridge_incompatible(app, &err.to_string()),
-        };
+        match probe_socket(sock, timeout).await {
+            Ok(hello) => return ready(app, &hello.version, hello.tools.len()),
+            Err(socket_err) => {
+                if let Some(bin) = &binary
+                    && let Ok(hello) = probe_stdio(bin, timeout).await
+                {
+                    let mut result = ready(app, &hello.version, hello.tools.len());
+                    result.reason = format!(
+                        "Bridge socket did not speak MCP ({socket_err}); stdio --mcp ready with {} tool(s)",
+                        hello.tools.len()
+                    );
+                    return result;
+                }
+                return bridge_incompatible(app, &socket_err.to_string());
+            }
+        }
     }
 
-    if let Some(bin) = app.binary_path.as_deref().filter(|b| !b.is_empty()) {
+    if let Some(bin) = &binary {
         let version = read_version(bin, timeout).await;
         return match probe_stdio(bin, timeout).await {
             Ok(hello) => ready(app, &hello.version, hello.tools.len()),
@@ -402,6 +426,55 @@ mod tests {
             "safe call failed: {:?}",
             report.safe_call_error
         );
+    }
+
+    fn write_stdio_stub(dir: &std::path::Path) -> std::path::PathBuf {
+        let bin = dir.join("stub-mcp");
+        fs::write(
+            &bin,
+            "#!/bin/sh\n\
+             while IFS= read -r line; do\n\
+               id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\": *\\([0-9][0-9]*\\).*/\\1/p')\n\
+               [ -z \"$id\" ] && id=0\n\
+               case \"$line\" in\n\
+                 *starship/hello*) printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"appId\":\"stub\",\"name\":\"Stub App\",\"version\":\"9.9\",\"tools\":[]}}\\n' \"$id\" ;;\n\
+                 *tools/list*) printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"tools\":[{\"name\":\"stub.health\",\"description\":\"h\",\"riskTier\":1,\"parameters\":{\"type\":\"object\",\"properties\":{}}}]}}\\n' \"$id\" ;;\n\
+                 *tools/call*) printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"ok\":true}}\\n' \"$id\" ;;\n\
+               esac\n\
+             done\n",
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = fs::metadata(&bin).unwrap().permissions();
+            perms.set_mode(0o755);
+            fs::set_permissions(&bin, perms).unwrap();
+        }
+        bin
+    }
+
+    #[tokio::test]
+    async fn dead_socket_falls_back_to_stdio_mcp() {
+        let tmp = TempDir::new().unwrap();
+        let bin = write_stdio_stub(tmp.path());
+        // A socket path that exists but refuses connections (regular file).
+        let sock = tmp.path().join("dead.sock");
+        fs::write(&sock, "").unwrap();
+
+        let app = app_with(
+            "stub",
+            Some(bin.to_str().unwrap()),
+            Some(sock.to_str().unwrap()),
+        );
+        let result = verify_app(&app, Duration::from_secs(5)).await;
+        assert_eq!(
+            result.classification,
+            AppClassification::McpReady,
+            "dead socket must fall back to stdio: {}",
+            result.reason
+        );
+        assert!(result.reason.contains("stdio"), "reason: {}", result.reason);
     }
 
     #[tokio::test]

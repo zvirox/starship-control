@@ -1,10 +1,13 @@
 import React, { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { RotateCw, Shield } from "lucide-react";
+import { Clock, RotateCw } from "lucide-react";
 import type {
   AppTopologyEntry,
+  HealthSample,
+  HealthSnapshotResponse,
   ListAppsResponse,
+  MissionRecord,
   TopologyAppStateEvent,
   TopologyChangedEvent,
   LaunchAppResponse,
@@ -16,6 +19,10 @@ export const AppTopologyDrawer: React.FC = () => {
   const [launchingAppId, setLaunchingAppId] = useState<string | null>(null);
   const [rescanning, setRescanning] = useState<boolean>(false);
   const [scanMeta, setScanMeta] = useState<TopologyChangedEvent | null>(null);
+  // Live system resources + session totals (measured, never hard-coded).
+  const [sample, setSample] = useState<HealthSample | null>(null);
+  const [sessionTokens, setSessionTokens] = useState(0);
+  const [sessionCost, setSessionCost] = useState(0);
 
   const fetchApps = async () => {
     try {
@@ -32,6 +39,29 @@ export const AppTopologyDrawer: React.FC = () => {
 
   useEffect(() => {
     fetchApps();
+
+    // Real resource/session figures for the rail below.
+    invoke<HealthSnapshotResponse>("cmd_health_get_snapshot")
+      .then((snap) => setSample(snap.sample))
+      .catch((e: unknown) => console.warn("Health snapshot failed:", e));
+    invoke<MissionRecord[]>("cmd_mission_list")
+      .then((missions) => {
+        setSessionTokens(
+          missions.reduce(
+            (sum, m) => sum + m.total_input_tokens + m.total_output_tokens,
+            0,
+          ),
+        );
+        setSessionCost(missions.reduce((sum, m) => sum + m.cost_usd, 0));
+      })
+      .catch((e: unknown) => console.warn("Mission totals failed:", e));
+
+    let unlistenHealth: (() => void) | undefined;
+    listen<HealthSample>("evt://health/sample", (event) => {
+      setSample(event.payload);
+    })
+      .then((fn) => (unlistenHealth = fn))
+      .catch((e: unknown) => console.warn("Health listener failed:", e));
 
     let unlisten: (() => void) | undefined;
     async function setupListener() {
@@ -57,6 +87,7 @@ export const AppTopologyDrawer: React.FC = () => {
     setupListener();
     return () => {
       if (unlisten) unlisten();
+      if (unlistenHealth) unlistenHealth();
     };
   }, []);
 
@@ -233,19 +264,29 @@ export const AppTopologyDrawer: React.FC = () => {
           <div className="grid grid-cols-2 gap-2">
             <div className="rounded-[8px] border border-[var(--border)] bg-[var(--bg-surface-2)] p-2.5">
               <span className="block text-[12px] text-[var(--text-muted)]">VRAM usage</span>
-              <span className="font-mono text-[12px] font-semibold tabular-nums text-[var(--text)]">5.4 / 12 GB</span>
+              <span className="font-mono text-[12px] font-semibold tabular-nums text-[var(--text)]">
+                {sample?.gpu && sample.gpu.vramTotalBytes > 0
+                  ? `${(sample.gpu.vramUsedBytes / 1e9).toFixed(1)} / ${Math.round(sample.gpu.vramTotalBytes / 1e9)} GB`
+                  : "—"}
+              </span>
             </div>
             <div className="rounded-[8px] border border-[var(--border)] bg-[var(--bg-surface-2)] p-2.5">
               <span className="block text-[12px] text-[var(--text-muted)]">CPU load</span>
-              <span className="font-mono text-[12px] font-semibold tabular-nums text-[var(--accent-sky)]">12%</span>
+              <span className="font-mono text-[12px] font-semibold tabular-nums text-[var(--accent-sky)]">
+                {sample?.cpu ? `${Math.round(sample.cpu.globalUtilPct)}%` : "—"}
+              </span>
             </div>
             <div className="rounded-[8px] border border-[var(--border)] bg-[var(--bg-surface-2)] p-2.5">
               <span className="block text-[12px] text-[var(--text-muted)]">Session tokens</span>
-              <span className="font-mono text-[12px] font-semibold tabular-nums text-[var(--text)]">1,420</span>
+              <span className="font-mono text-[12px] font-semibold tabular-nums text-[var(--text)]">
+                {sessionTokens.toLocaleString()}
+              </span>
             </div>
             <div className="rounded-[8px] border border-[var(--border)] bg-[var(--bg-surface-2)] p-2.5">
               <span className="block text-[12px] text-[var(--text-muted)]">Est. cost</span>
-              <span className="font-mono text-[12px] font-semibold tabular-nums text-[var(--accent-green)]">$0.00</span>
+              <span className="font-mono text-[12px] font-semibold tabular-nums text-[var(--accent-green)]">
+                ${sessionCost.toFixed(2)}
+              </span>
             </div>
           </div>
         </div>
@@ -253,10 +294,15 @@ export const AppTopologyDrawer: React.FC = () => {
 
       <div className="flex items-center justify-between border-t border-[var(--border)] pt-2.5 text-[12px] text-[var(--text-muted)]">
         <span className="flex items-center gap-2">
-          <Shield className="size-3.5 text-[var(--accent-green)]" strokeWidth={1.75} />
-          <span>Local verified</span>
+          <Clock className="size-3.5 text-[var(--text-muted)]" strokeWidth={1.75} />
+          <span>
+            Last scan{" "}
+            {scanMeta ? new Date(scanMeta.scannedAt).toLocaleTimeString() : "—"}
+          </span>
         </span>
-        <span className="font-mono text-[var(--text)] font-medium">Isolated</span>
+        <span className="font-mono text-[var(--text)] font-medium">
+          {apps.filter((a) => a.classification === "mcp_ready").length} ready
+        </span>
       </div>
     </aside>
   );

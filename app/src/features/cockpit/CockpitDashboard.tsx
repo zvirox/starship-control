@@ -212,11 +212,11 @@ export const CockpitDashboard: React.FC<CockpitDashboardProps> = ({
       yAxis: {
         ...base.yAxis,
         type: "value",
-        axisLabel: { ...base.yAxis.axisLabel, formatter: "{value} t/s" },
+        axisLabel: { ...base.yAxis.axisLabel, formatter: "{value} MB/s" },
       },
       series: [
         {
-          name: "Local Hub",
+          name: "Download",
           type: "line",
           smooth: true,
           showSymbol: false,
@@ -228,7 +228,7 @@ export const CockpitDashboard: React.FC<CockpitDashboardProps> = ({
           },
         },
         {
-          name: "Cloud Relay",
+          name: "Upload",
           type: "line",
           smooth: true,
           showSymbol: false,
@@ -622,10 +622,11 @@ export const CockpitDashboard: React.FC<CockpitDashboardProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h3 className="text-[16px] font-semibold text-[var(--text)]">
-                  Hub throughput
+                  Network throughput
                 </h3>
                 <p className="text-[12px] text-[var(--text-muted)] mt-0.5">
-                  Token streaming velocity across local Vulkan and cloud relay
+                  Live download/upload from the health sampler (token rates
+                  are on the Inference latency card)
                 </p>
               </div>
               <span className="text-[12px] text-[var(--text-muted)]">

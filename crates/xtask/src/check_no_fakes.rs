@@ -14,6 +14,10 @@ const LITERAL_PATTERNS: &[&str] = &[
     "mockSteps",
     "Default simulated",
     "Some(12345)",
+    // Hard-coded status/resource literals removed in 17.52/T1 fixes; these
+    // must stay wired to measured state, never return as static labels.
+    "Ecosystem active",
+    "5.4 / 12 GB",
 ];
 
 const MODEL_ID: &str = "qwen2.5-coder-7b-q4";

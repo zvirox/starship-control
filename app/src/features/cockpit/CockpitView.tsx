@@ -79,6 +79,15 @@ type CockpitTab =
   | "systems"
   | "activity";
 
+/**
+ * A model the composer may actually send to (task 17.15 / T1): local GGUF
+ * rows must be downloaded (`ready`); the seeded `remote_only` row and
+ * not-downloaded locals are never auto-selected.
+ */
+export function isUsableModel(m: ModelRecord): boolean {
+  return m.provider_type !== "local_gguf" || m.download_status === "ready";
+}
+
 const TAB_LABELS: Record<CockpitTab, string> = {
   overview: "Command Center",
   chat: "Agent Chat",
@@ -189,10 +198,12 @@ export const CockpitView: React.FC = () => {
         const hello = await invoke<HelloResponse>("ipc_hello");
         setSystemInfo(hello);
         setModels(hello.available_models);
-        if (hello.available_models.length > 0) {
-          const defaultModel =
-            hello.available_models.find((m) => m.is_default) ||
-            hello.available_models[0];
+        // Only auto-select a usable model (17.15): selecting the seeded
+        // remote_only row left the composer enabled with nothing to send to.
+        const usable = hello.available_models.filter(isUsableModel);
+        const defaultModel =
+          usable.find((m) => m.is_default) || usable[0] || null;
+        if (defaultModel) {
           setActiveModel(defaultModel);
         }
       } catch (err) {
@@ -773,8 +784,22 @@ export const CockpitView: React.FC = () => {
 
                 <div className="flex items-center justify-between border-t border-[var(--border)] pt-3 text-[12px] text-[var(--text-muted)]">
                   <span className="flex items-center gap-2">
-                    <span className="size-1.5 rounded-full bg-[var(--accent-green)]" />
-                    <span>Ecosystem active</span>
+                    <span
+                      className={`size-1.5 rounded-full ${
+                        appsReady === null
+                          ? "bg-[var(--text-faint)]"
+                          : appsReady > 0
+                            ? "bg-[var(--accent-green)]"
+                            : "bg-[var(--accent-amber)]"
+                      }`}
+                    />
+                    <span>
+                      {appsReady === null
+                        ? "Checking apps…"
+                        : appsReady > 0
+                          ? `${appsReady} app${appsReady === 1 ? "" : "s"} ready`
+                          : "No apps ready"}
+                    </span>
                   </span>
                   <button
                     type="button"
