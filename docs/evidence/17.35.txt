@@ -1,0 +1,22 @@
+=== TASK 17.35 — TRUST PROMPT / TOFU AT THE TOOL-CALL BOUNDARY ===
+Date: 2026-12-04
+
+CHANGES
+- crates/starship-mcp/src/router.rs: `HybridExecutionRouter::route_and_call`
+  now calls `ensure_binary_trusted(app_id, &bin_path)` after path validation and
+  before spawning the stdio child. Trust is bound to both the absolute path and
+  the current SHA-256; a changed/replaced binary is refused with
+  `mcp.manifest_untrusted` (`reason: binary_untrusted`) until re-approved.
+- crates/starship-db/src/migrations/0011_app_trust.sql + src/trust.rs back the
+  record (`trust_app`, `is_app_trusted`, `revoke_app_trust`).
+
+VERIFICATION
+  $ cargo test -p starship-mcp router::tests
+    test binary_trust_is_bound_to_path_and_hash ... ok
+    test_no_transport_returns_typed_error_not_simulated_success ... ok
+  $ cargo test -p starship-mock-app --test router_scenarios
+    test an_untrusted_binary_is_never_executed ... ok
+    test a_repaired_app_can_be_retried_after_re_approval ... ok
+    (6 passed / 0 failed)
+
+RESULT: PASS

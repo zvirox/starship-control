@@ -1,0 +1,22 @@
+=== TASKS 17.32–17.34 — NO SEEDED FAKES, REAL TIMESTAMPS, RESCAN ===
+Date: 2026-12-12
+
+CHANGES
+- 17.32: `seed_default_manifests_if_needed` and placeholder binary paths /
+  versions deleted from registry.rs. Known-app catalog is separate from the
+  installed list; the UI shows Installed / Not installed, never invented rows.
+- 17.33: `chrono_like_now` (hard-coded `-11-22`) replaced by real epoch/UTC
+  formatting in registry.rs.
+- 17.34: Rescan button + `evt://topology/changed`, driven by a `notify`
+  watcher on manifest/bridge dirs (app/src-tauri/src/topology_watch.rs) plus
+  a 30 s low-priority poll. UI shows scan results from the real scan.
+
+VERIFICATION
+  $ cargo test -p starship-mcp registry
+    test scan_does_not_seed_on_clean_machine ... ok
+    test discovered_app_maps_to_record ... ok
+    test epoch_formats_correctly ... ok
+    test known_timestamp_formats_correctly ... ok
+    test leap_day_formats_correctly ... ok
+
+RESULT: PASS

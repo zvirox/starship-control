@@ -1,20 +1,25 @@
 pub mod aggregator;
 pub mod client;
 pub mod containment;
+pub mod discovery;
 pub mod protocol;
 pub mod registry;
 pub mod router;
 pub mod security;
+pub mod verify;
 
 pub use aggregator::{AggregatedTool, ToolAggregator};
 pub use client::{McpRequest, McpResponse, UnixTransportClient};
 pub use containment::{ContainmentConfig, is_systemd_run_available, prepare_command};
-pub use protocol::{McpSession, McpTransport, StdioTransportClient};
-pub use registry::{
-    get_known_ecosystem_apps, scan_and_sync_manifests, seed_default_manifests_if_needed,
+pub use discovery::{
+    DiscoveredApp, DiscoveryRoots, DiscoverySource, count_active_sources, discover, known_apps,
+    scan_bridge_sockets, scan_desktop_files, scan_flatpak, scan_manifest_dir, scan_path_dirs,
 };
+pub use protocol::{McpSession, McpTransport, StdioTransportClient};
+pub use registry::{iso8601_utc, now_utc, scan_and_sync_manifests};
 pub use router::HybridExecutionRouter;
 pub use security::SecurityVerifier;
+pub use verify::{AppClassification, VerificationResult, verify_all, verify_app};
 
 #[cfg(test)]
 mod tests {

@@ -1,0 +1,21 @@
+=== TASK 17.31 — VERIFY, DON'T ASSUME ===
+Date: 2026-12-12
+
+CHANGES
+- crates/starship-mcp/src/verify.rs: each candidate is probed with a bounded
+  `<bin> --version` (2 s, child killed on timeout) and an MCP stdio handshake
+  (`initialize` + `tools/list` where supported). Classification is one of
+  `mcp_ready`, `bridge_incompatible`, `binary_only`, `not_installed`, with a
+  plain reason surfaced to the UI. A live bridge socket with a successful
+  `starship/hello` ping also classifies `mcp_ready`.
+
+VERIFICATION
+  $ cargo test -p starship-mcp verify
+    test missing_app_is_not_installed ... ok
+    test socket_with_mcp_handshake_is_mcp_ready ... ok
+    test binary_that_cannot_speak_mcp_is_binary_only ... ok
+    test hanging_binary_is_killed_at_the_probe_timeout ... ok
+  $ cargo test -p starship-mcp
+    29 passed / 0 failed
+
+RESULT: PASS

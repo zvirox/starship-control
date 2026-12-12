@@ -1,196 +1,114 @@
+use crate::discovery::{DiscoveredApp, DiscoveryRoots, discover, known_apps};
 use starship_core::CoreError;
 use starship_db::{AppRecord, Database};
-use starship_plugin::{AppManifest, bridge_dir, manifest_dir};
-use std::fs;
-use std::path::Path;
 use tracing::info;
 
-/// Returns the standard five Starship ecosystem application manifests.
-#[must_use]
-pub fn get_known_ecosystem_apps() -> Vec<AppManifest> {
-    vec![
-        AppManifest {
-            schema_version: "1.0".to_string(),
-            app_id: "eep".to_string(),
-            name: "Easy Edits Pro".to_string(),
-            version: "0.1.2-alpha.7".to_string(),
-            binary_path: "/usr/bin/easy-edits-pro".to_string(),
-            launch_args: vec![],
-            mcp_cli_args: vec!["--mcp".to_string()],
-            socket_path: Some(bridge_dir().join("eep.sock").to_string_lossy().to_string()),
-            capabilities: serde_json::json!({
-                "videoEditing": true,
-                "audioMastering": true,
-                "timelineControl": true,
-                "cetTelemetry": true
-            }),
-        },
-        AppManifest {
-            schema_version: "1.0".to_string(),
-            app_id: "ssp".to_string(),
-            name: "ScreenStudio Pro".to_string(),
-            version: "0.2.0-beta.1".to_string(),
-            binary_path: "/usr/bin/screenstudio-pro".to_string(),
-            launch_args: vec![],
-            mcp_cli_args: vec!["--mcp".to_string()],
-            socket_path: Some(bridge_dir().join("ssp.sock").to_string_lossy().to_string()),
-            capabilities: serde_json::json!({
-                "screenRecording": true,
-                "displayCapture": true,
-                "autoZoom": true,
-                "cursorTracking": true
-            }),
-        },
-        AppManifest {
-            schema_version: "1.0".to_string(),
-            app_id: "alp".to_string(),
-            name: "Audio Labs Pro".to_string(),
-            version: "0.1.0-alpha.3".to_string(),
-            binary_path: "/usr/bin/audio-labs-pro".to_string(),
-            launch_args: vec![],
-            mcp_cli_args: vec!["--mcp".to_string()],
-            socket_path: Some(bridge_dir().join("alp.sock").to_string_lossy().to_string()),
-            capabilities: serde_json::json!({
-                "voiceStudio": true,
-                "audioMastering": true,
-                "noiseRemoval": true,
-                "podcastWorkflow": true
-            }),
-        },
-        AppManifest {
-            schema_version: "1.0".to_string(),
-            app_id: "nwp".to_string(),
-            name: "Net Watch Pro".to_string(),
-            version: "0.1.1".to_string(),
-            binary_path: "/usr/bin/net-watch-pro".to_string(),
-            launch_args: vec![],
-            mcp_cli_args: vec!["--mcp".to_string()],
-            socket_path: Some(bridge_dir().join("nwp.sock").to_string_lossy().to_string()),
-            capabilities: serde_json::json!({
-                "ebpfMonitor": true,
-                "packetCapture": true,
-                "dnsInspection": true,
-                "latencyTracker": true
-            }),
-        },
-        AppManifest {
-            schema_version: "1.0".to_string(),
-            app_id: "atp".to_string(),
-            name: "Agentic Tuneup Pro".to_string(),
-            version: "0.1.0".to_string(),
-            binary_path: "/usr/bin/agentic-tuneup-pro".to_string(),
-            launch_args: vec![],
-            mcp_cli_args: vec!["--mcp".to_string()],
-            socket_path: Some(bridge_dir().join("atp.sock").to_string_lossy().to_string()),
-            capabilities: serde_json::json!({
-                "packageCleaner": true,
-                "memoryOptimizer": true,
-                "cacheCleaner": true,
-                "serviceManager": true
-            }),
-        },
-    ]
-}
-
-/// Seeds standard ecosystem manifests into `$XDG_DATA_HOME/starship/plugins/` if not present.
-pub fn seed_default_manifests_if_needed() -> Result<(), CoreError> {
-    let dir = manifest_dir();
-    if !dir.exists() {
-        fs::create_dir_all(&dir).map_err(|e| {
-            CoreError::mcp(
-                "mcp.fs_error",
-                false,
-                format!("Failed to create plugin manifest directory: {e}"),
-                None,
-            )
-        })?;
-    }
-
-    for app in get_known_ecosystem_apps() {
-        let path = dir.join(format!("{}.json", app.app_id));
-        if !path.exists() {
-            let _ = starship_plugin::write_manifest(&app);
-        }
-    }
-
-    Ok(())
-}
-
-/// Scans `$XDG_DATA_HOME/starship/plugins/*.json`, checks live socket state, and syncs into SQLite.
+/// Scans every real source (manifests, PATH, desktop, Flatpak, sockets),
+/// syncs the discovered apps into SQLite, and returns the fresh list.
+///
+/// No entry is ever seeded or invented (Phase 17D, task 17.32): a clean machine
+/// returns an empty list until real apps are installed.
 pub fn scan_and_sync_manifests(db: &Database) -> Result<Vec<AppRecord>, CoreError> {
-    let dir = manifest_dir();
-    if !dir.exists() {
-        seed_default_manifests_if_needed()?;
-    }
+    let roots = DiscoveryRoots::detect();
+    let discovered = discover(&roots, &known_apps());
 
-    let entries = fs::read_dir(&dir).map_err(|e| {
-        CoreError::mcp(
-            "mcp.fs_error",
-            false,
-            format!("Failed to read manifest directory {}: {e}", dir.display()),
-            None,
-        )
-    })?;
-
-    let mut scanned = Vec::new();
-
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.extension().is_some_and(|ext| ext == "json")
-            && let Ok(content) = fs::read_to_string(&path)
-            && let Ok(manifest) = AppManifest::from_json(&content)
-        {
-            let socket_path = manifest.socket_path.clone().unwrap_or_else(|| {
-                starship_plugin::socket_path_for(&manifest.app_id)
-                    .to_string_lossy()
-                    .to_string()
-            });
-
-            let socket_exists = Path::new(&socket_path).exists();
-            let record = AppRecord {
-                app_id: manifest.app_id.clone(),
-                display_name: manifest.name.clone(),
-                version: manifest.version.clone(),
-                binary_path: manifest.binary_path.clone(),
-                manifest_path: path.to_string_lossy().to_string(),
-                socket_path: Some(socket_path),
-                capabilities_json: serde_json::to_string(&manifest.capabilities)
-                    .unwrap_or_else(|_| "{}".to_string()),
-                is_active_gui: socket_exists,
-                last_seen_at: chrono_like_now(),
-                created_at: chrono_like_now(),
-            };
-
-            let _ = db.upsert_app(&record);
-            scanned.push(record);
-        }
+    let now = now_utc();
+    for app in &discovered {
+        let socket_exists = app
+            .socket_path
+            .as_ref()
+            .is_some_and(|s| std::path::Path::new(s).exists());
+        let record = app_record(app, socket_exists, &now);
+        let _ = db.upsert_app(&record);
     }
 
     info!(
-        "Scanned {} application manifests from {}",
-        scanned.len(),
-        dir.display()
+        "Discovered {} application(s) from {} source(s); {} live bridge socket(s)",
+        discovered.len(),
+        count_sources(&discovered),
+        discovered
+            .iter()
+            .filter(|a| {
+                a.socket_path
+                    .as_ref()
+                    .is_some_and(|s| std::path::Path::new(s).exists())
+            })
+            .count()
     );
 
-    // Return the fresh unified list from the database
     db.list_apps()
 }
 
-fn chrono_like_now() -> String {
-    use std::time::SystemTime;
-    let duration = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .unwrap_or_default();
-    let secs = duration.as_secs();
-    // Simple ISO 8601 UTC timestamp representation
-    let days = secs / 86400;
-    let rem_secs = secs % 86400;
-    let hours = rem_secs / 3600;
-    let minutes = (rem_secs % 3600) / 60;
-    let seconds = rem_secs % 60;
-    // Approximating year/month for standard SQLite ISO format
-    let year = 1970 + (days * 400 / 146_097);
-    format!("{year:04}-11-22T{hours:02}:{minutes:02}:{seconds:02}Z")
+fn app_record(app: &DiscoveredApp, socket_exists: bool, now: &str) -> AppRecord {
+    AppRecord {
+        app_id: app.app_id.clone(),
+        display_name: app.name.clone(),
+        version: if app.version.is_empty() {
+            "unknown".to_string()
+        } else {
+            app.version.clone()
+        },
+        binary_path: app.binary_path.clone().unwrap_or_default(),
+        manifest_path: app.manifest_path.clone().unwrap_or_default(),
+        socket_path: app.socket_path.clone(),
+        capabilities_json: if app.capabilities.is_null() {
+            "{}".to_string()
+        } else {
+            app.capabilities.to_string()
+        },
+        is_active_gui: socket_exists,
+        last_seen_at: now.to_string(),
+        created_at: now.to_string(),
+    }
+}
+
+fn count_sources(apps: &[DiscoveredApp]) -> usize {
+    let mut seen = std::collections::HashSet::new();
+    for app in apps {
+        seen.insert(app.source);
+    }
+    seen.len()
+}
+
+/// Current time as an ISO-8601 UTC string (`YYYY-MM-DDTHH:MM:SSZ`).
+#[must_use]
+pub fn now_utc() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    iso8601_utc(secs)
+}
+
+/// Formats a Unix timestamp (seconds) as ISO-8601 UTC. Pure and testable with a
+/// fixed clock (task 17.33). Uses Howard Hinnant's civil-from-days algorithm.
+#[must_use]
+pub fn iso8601_utc(secs: u64) -> String {
+    let days = i64::try_from(secs / 86_400).unwrap_or(0);
+    let rem = secs % 86_400;
+    let (year, month, day) = civil_from_days(days);
+    let hours = rem / 3600;
+    let minutes = (rem % 3600) / 60;
+    let seconds = rem % 60;
+    format!("{year:04}-{month:02}-{day:02}T{hours:02}:{minutes:02}:{seconds:02}Z")
+}
+
+/// Converts days since the Unix epoch to a (year, month, day) civil date.
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097; // [0, 146096]
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365; // [0, 399]
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100); // [0, 365]
+    let mp = (5 * doy + 2) / 153; // [0, 11]
+    let d = doy - (153 * mp + 2) / 5 + 1; // [1, 31]
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }; // [1, 12]
+    let year = if m <= 2 { y + 1 } else { y };
+    (
+        year,
+        u32::try_from(m).unwrap_or(0),
+        u32::try_from(d).unwrap_or(0),
+    )
 }
 
 #[cfg(test)]
@@ -198,57 +116,56 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_known_ecosystem_apps() {
-        let apps = get_known_ecosystem_apps();
-        assert_eq!(apps.len(), 5);
-        let ids: Vec<_> = apps.iter().map(|a| a.app_id.as_str()).collect();
-        assert!(ids.contains(&"eep"));
-        assert!(ids.contains(&"ssp"));
-        assert!(ids.contains(&"alp"));
-        assert!(ids.contains(&"nwp"));
-        assert!(ids.contains(&"atp"));
+    fn epoch_formats_correctly() {
+        assert_eq!(iso8601_utc(0), "1970-01-01T00:00:00Z");
     }
 
     #[test]
-    fn test_scan_and_sync_in_memory() {
+    fn known_timestamp_formats_correctly() {
+        // 1_700_000_000 = 2023-11-14T22:13:20Z
+        assert_eq!(iso8601_utc(1_700_000_000), "2023-11-14T22:13:20Z");
+    }
+
+    #[test]
+    fn leap_day_formats_correctly() {
+        // 2024-02-29T12:00:00Z
+        let secs = 1_709_208_000;
+        assert_eq!(iso8601_utc(secs), "2024-02-29T12:00:00Z");
+    }
+
+    #[test]
+    fn scan_does_not_seed_on_clean_machine() {
         let db = Database::open_in_memory().expect("open db");
-        let temp_dir =
-            std::env::temp_dir().join(format!("starship_mcp_test_{}", std::process::id()));
-        fs::create_dir_all(&temp_dir).expect("create temp dir");
-
-        let manifest = AppManifest {
-            schema_version: "1.0".to_string(),
-            app_id: "test_tool".to_string(),
-            name: "Test Tool Pro".to_string(),
-            version: "1.0.0".to_string(),
-            binary_path: "/usr/bin/test-tool".to_string(),
-            launch_args: vec![],
-            mcp_cli_args: vec!["--mcp".to_string()],
-            socket_path: None,
-            capabilities: serde_json::json!({"test": true}),
+        // A clean HOME with no plugins, no known binaries on the injected PATH.
+        let empty = std::env::temp_dir().join(format!("starship_empty_{}", std::process::id()));
+        let roots = DiscoveryRoots {
+            manifest_dirs: vec![],
+            path_dirs: vec![],
+            desktop_dirs: vec![],
+            bridge_dir: empty,
+            flatpak: false,
         };
+        let discovered = discover(&roots, &known_apps());
+        assert!(discovered.is_empty(), "clean machine must find no apps");
+        // And nothing was written to the DB.
+        assert_eq!(db.list_apps().expect("list").len(), 0);
+    }
 
-        let file_path = temp_dir.join("test_tool.json");
-        fs::write(&file_path, manifest.to_json().unwrap()).expect("write manifest");
-
-        let record = AppRecord {
-            app_id: manifest.app_id,
-            display_name: manifest.name,
-            version: manifest.version,
-            binary_path: manifest.binary_path,
-            manifest_path: file_path.to_string_lossy().to_string(),
+    #[test]
+    fn discovered_app_maps_to_record() {
+        let app = DiscoveredApp {
+            app_id: "atp".to_string(),
+            name: "Agentic Tuneup Pro".to_string(),
+            version: String::new(),
+            binary_path: Some("/usr/bin/agentic-tuneup-pro".to_string()),
+            source: crate::discovery::DiscoverySource::Path,
             socket_path: None,
-            capabilities_json: r#"{"test":true}"#.to_string(),
-            is_active_gui: false,
-            last_seen_at: "2026-11-22T10:00:00Z".to_string(),
-            created_at: "2026-11-22T10:00:00Z".to_string(),
+            manifest_path: None,
+            capabilities: serde_json::Value::Null,
         };
-
-        db.upsert_app(&record).expect("upsert");
-        let apps = db.list_apps().expect("list apps");
-        assert_eq!(apps.len(), 1);
-        assert_eq!(apps[0].app_id, "test_tool");
-
-        let _ = fs::remove_dir_all(temp_dir);
+        let rec = app_record(&app, false, "2026-12-02T00:00:00Z");
+        assert_eq!(rec.version, "unknown");
+        assert_eq!(rec.capabilities_json, "{}");
+        assert!(!rec.is_active_gui);
     }
 }

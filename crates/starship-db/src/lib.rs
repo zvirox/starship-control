@@ -16,6 +16,7 @@ pub mod models;
 pub mod plans;
 pub mod schema;
 pub mod tool_stats;
+pub mod trust;
 
 pub use apps::AppRecord;
 pub use audit::{AuditRecord, NewAuditEntry};
@@ -37,7 +38,9 @@ const MIGRATION_0007: &str = include_str!("migrations/0007_infer_metrics.sql");
 const MIGRATION_0008: &str = include_str!("migrations/0008_remote_only_seed.sql");
 const MIGRATION_0009: &str = include_str!("migrations/0009_model_discovery.sql");
 const MIGRATION_0010: &str = include_str!("migrations/0010_provider_headers.sql");
-const CURRENT_SCHEMA_VERSION: u32 = 10;
+const MIGRATION_0011: &str = include_str!("migrations/0011_app_trust.sql");
+const MIGRATION_0012: &str = include_str!("migrations/0012_plan_provenance.sql");
+const CURRENT_SCHEMA_VERSION: u32 = 12;
 
 #[derive(Debug, Clone)]
 pub struct Database {
@@ -399,6 +402,50 @@ impl Database {
                         "db.migration_failed",
                         false,
                         format!("Failed to set user_version to 10: {e}"),
+                        None,
+                    )
+                })?;
+        }
+
+        if current_version < 11 {
+            info!(target: "starship_db", "Applying migration 0011_app_trust.sql");
+            conn.execute_batch(MIGRATION_0011).map_err(|e| {
+                CoreError::db(
+                    "db.migration_failed",
+                    false,
+                    format!("Failed to execute migration 0011: {e}"),
+                    None,
+                )
+            })?;
+
+            conn.execute_batch("PRAGMA user_version = 11;")
+                .map_err(|e| {
+                    CoreError::db(
+                        "db.migration_failed",
+                        false,
+                        format!("Failed to set user_version to 11: {e}"),
+                        None,
+                    )
+                })?;
+        }
+
+        if current_version < 12 {
+            info!(target: "starship_db", "Applying migration 0012_plan_provenance.sql");
+            conn.execute_batch(MIGRATION_0012).map_err(|e| {
+                CoreError::db(
+                    "db.migration_failed",
+                    false,
+                    format!("Failed to execute migration 0012: {e}"),
+                    None,
+                )
+            })?;
+
+            conn.execute_batch("PRAGMA user_version = 12;")
+                .map_err(|e| {
+                    CoreError::db(
+                        "db.migration_failed",
+                        false,
+                        format!("Failed to set user_version to 12: {e}"),
                         None,
                     )
                 })?;

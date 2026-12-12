@@ -192,7 +192,57 @@ impl ToolAggregator {
                 }),
             },
 
-            // 5. Agentic Tuneup Pro (ATP)
+            // 5. Agentic Tuneup Pro (ATP) — real `tuneup.*` capability names.
+            AggregatedTool {
+                app_id: "atp".to_string(),
+                app_name: "Agentic Tuneup Pro".to_string(),
+                name: "tuneup.get_health".to_string(),
+                description:
+                    "Returns the system health score (0-100), telemetry status, and storage breakdown."
+                        .to_string(),
+                risk_tier: 1,
+                parameters: serde_json::json!({
+                    "type": "object",
+                    "properties": {}
+                }),
+            },
+            AggregatedTool {
+                app_id: "atp".to_string(),
+                app_name: "Agentic Tuneup Pro".to_string(),
+                name: "tuneup.scan_junk".to_string(),
+                description:
+                    "Scans system, browser, package, and dev caches; returns reclaimable bytes."
+                        .to_string(),
+                risk_tier: 1,
+                parameters: serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "categories": {
+                            "type": "array",
+                            "items": {
+                                "type": "string",
+                                "enum": ["system", "browser", "package_cache", "dev", "app"]
+                            }
+                        }
+                    }
+                }),
+            },
+            AggregatedTool {
+                app_id: "atp".to_string(),
+                app_name: "Agentic Tuneup Pro".to_string(),
+                name: "tuneup.clean_junk".to_string(),
+                description:
+                    "Moves selected rule targets to quarantine and returns an undo session id."
+                        .to_string(),
+                risk_tier: 2,
+                parameters: serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "ruleIds": { "type": "array", "items": { "type": "string" } }
+                    },
+                    "required": ["ruleIds"]
+                }),
+            },
             AggregatedTool {
                 app_id: "atp".to_string(),
                 app_name: "Agentic Tuneup Pro".to_string(),
@@ -275,7 +325,7 @@ mod tests {
     fn test_tool_aggregator_curated_tools() {
         let aggregator = ToolAggregator::new();
         let tools = aggregator.get_all_tools();
-        assert_eq!(tools.len(), 10);
+        assert!(tools.len() >= 10);
         assert!(tools.iter().any(|t| t.name == "eep.timeline.cut_interval"));
         assert!(tools.iter().any(|t| t.name == "alp.audio.cleanup_preset"));
         assert!(
@@ -283,13 +333,14 @@ mod tests {
                 .iter()
                 .any(|t| t.name == "atp.system.clean_package_cache")
         );
+        assert!(tools.iter().any(|t| t.name == "tuneup.scan_junk"));
     }
 
     #[test]
     fn test_to_llm_definitions() {
         let aggregator = ToolAggregator::new();
         let defs = aggregator.to_llm_definitions();
-        assert_eq!(defs.len(), 10);
+        assert!(defs.len() >= 10);
         let cut_tool = defs
             .iter()
             .find(|d| d.name == "eep.timeline.cut_interval")

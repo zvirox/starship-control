@@ -1,0 +1,21 @@
+=== TASK 17.30 — MULTI-SOURCE APP DISCOVERY ===
+Date: 2026-12-12
+
+CHANGES
+- crates/starship-mcp/src/discovery/mod.rs scans, in order: manifest dir
+  ($XDG_DATA_HOME/starship/plugins/*.json), executables on PATH/~/.local/bin/
+  /usr/local/bin//usr/bin//opt/*/bin, .desktop entries (Exec=/Name= parsed),
+  and live bridge sockets ($XDG_RUNTIME_DIR/starship/bridges/*.sock).
+- Known-app table maps app_id -> binary aliases (eep: easy-edits-pro,
+  ssp: screen-studio-pro/screenstudio-pro, alp: audio-labs-pro,
+  nwp: net-watch-pro, atp: agentic-tuneup-pro). No invented paths/versions;
+  every candidate is tagged with its source.
+
+VERIFICATION
+  $ cargo test -p starship-mcp discovery
+    test discovers_binaries_on_path_and_desktop ... ok
+    test discovers_manifest_path_and_socket_sources ... ok
+    test manifest_wins_over_path_for_same_app ... ok
+    test known_catalog_has_no_fake_paths ... ok
+
+RESULT: PASS

@@ -43,6 +43,10 @@ impl HybridExecutionRouter {
             if bin_path.exists() {
                 // Enforce manifest pinning & path safety (GAP-CLOSURE-PLAN.md §10.5)
                 crate::security::SecurityVerifier::validate_binary_path(&bin_path)?;
+                // Enforce trust-on-first-use at the tool-call boundary, not just
+                // at GUI spawn (task 17.35): a changed/unapproved binary must
+                // never be executed by the headless router.
+                self.ensure_binary_trusted(app_id, &bin_path)?;
 
                 info!(
                     "Routing tool call '{tool_name}' via Headless Stdio pipe: {}",
@@ -84,6 +88,26 @@ impl HybridExecutionRouter {
                 "tool": tool_name,
                 "checked": checked,
                 "reason": "no_active_socket_or_binary",
+            })),
+        ))
+    }
+
+    /// Refuses to execute a binary unless its current path and SHA-256 match the
+    /// user-approved trust record (task 17.35).
+    fn ensure_binary_trusted(&self, app_id: &str, binary: &Path) -> Result<(), CoreError> {
+        let hash = crate::security::SecurityVerifier::compute_binary_hash(binary)?;
+        let path = binary.to_string_lossy();
+        if self.db.is_app_trusted(app_id, &path, &hash) {
+            return Ok(());
+        }
+        Err(CoreError::mcp(
+            "mcp.manifest_untrusted",
+            false,
+            format!("Binary for '{app_id}' is not trusted; approve it before running tools"),
+            Some(serde_json::json!({
+                "appId": app_id,
+                "binaryPath": path,
+                "reason": "binary_untrusted",
             })),
         ))
     }
@@ -153,5 +177,36 @@ mod tests {
                 .as_array()
                 .is_some_and(|paths| !paths.is_empty())
         );
+    }
+
+    #[test]
+    fn binary_trust_is_bound_to_path_and_hash() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let bin = dir.path().join("stub-app");
+        std::fs::write(&bin, "#!/bin/sh\nexit 0\n").expect("write stub");
+        let db = Database::open_in_memory().expect("in-memory db");
+        let router = HybridExecutionRouter::new(db.clone());
+
+        // Never seen: refused.
+        let err = router
+            .ensure_binary_trusted("stub", &bin)
+            .expect_err("untrusted binary must be refused");
+        assert_eq!(err.code, "mcp.manifest_untrusted");
+        assert_eq!(err.details.expect("details")["reason"], "binary_untrusted");
+
+        // Approved: allowed.
+        let hash = crate::security::SecurityVerifier::compute_binary_hash(&bin).expect("hash");
+        db.trust_app("stub", &bin.to_string_lossy(), &hash)
+            .expect("trust");
+        router
+            .ensure_binary_trusted("stub", &bin)
+            .expect("trusted binary");
+
+        // Binary changed after approval: refused again.
+        std::fs::write(&bin, "#!/bin/sh\nexit 1\n").expect("rewrite stub");
+        let err = router
+            .ensure_binary_trusted("stub", &bin)
+            .expect_err("changed binary must be refused");
+        assert_eq!(err.code, "mcp.manifest_untrusted");
     }
 }

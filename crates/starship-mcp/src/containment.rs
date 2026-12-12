@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::process::Command as StdCommand;
+use std::sync::OnceLock;
 use tokio::process::Command;
 use tracing::warn;
 
@@ -24,19 +25,34 @@ impl Default for ContainmentConfig {
     }
 }
 
-/// Checks whether `systemd-run` is available and functioning on the host system.
+/// Checks whether `systemd-run` can create a real user scope on this host.
+///
+/// The binary existing is not enough: sandboxes often ship `systemd-run` while
+/// denying user scopes, and older releases reject property syntax. A failed
+/// probe means we must spawn uncontained instead of producing a dead child.
 #[must_use]
 pub fn is_systemd_run_available() -> bool {
-    if !cfg!(target_os = "linux") {
-        return false;
-    }
-
-    if (Path::new("/usr/bin/systemd-run").exists() || Path::new("/bin/systemd-run").exists())
-        && let Ok(output) = StdCommand::new("systemd-run").arg("--version").output()
-    {
-        return output.status.success();
-    }
-    false
+    static AVAILABLE: OnceLock<bool> = OnceLock::new();
+    *AVAILABLE.get_or_init(|| {
+        if !cfg!(target_os = "linux") {
+            return false;
+        }
+        if !(Path::new("/usr/bin/systemd-run").exists() || Path::new("/bin/systemd-run").exists()) {
+            return false;
+        }
+        StdCommand::new("systemd-run")
+            .args([
+                "--user",
+                "--scope",
+                "--property=MemoryMax=64M",
+                "--",
+                "/bin/true",
+            ])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    })
 }
 
 /// Prepares a contained or fallback process command according to host capabilities.
@@ -52,8 +68,8 @@ pub fn prepare_command(
         let mut cmd = Command::new("systemd-run");
         cmd.arg("--user")
             .arg("--scope")
-            .arg(format!("-p=MemoryMax={}", config.memory_max))
-            .arg(format!("-p=CPUWeight={}", config.cpu_weight))
+            .arg(format!("--property=MemoryMax={}", config.memory_max))
+            .arg(format!("--property=CPUWeight={}", config.cpu_weight))
             .arg("--")
             .arg(binary_path)
             .args(args);
@@ -127,8 +143,8 @@ mod tests {
 
         assert_eq!(args[0], "--user");
         assert_eq!(args[1], "--scope");
-        assert_eq!(args[2], "-p=MemoryMax=2G");
-        assert_eq!(args[3], "-p=CPUWeight=100");
+        assert_eq!(args[2], "--property=MemoryMax=2G");
+        assert_eq!(args[3], "--property=CPUWeight=100");
         assert_eq!(args[4], "--");
         assert_eq!(args[5], "/usr/bin/app_worker");
         assert_eq!(args[6], "--mcp");
