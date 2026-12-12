@@ -1,0 +1,26 @@
+=== TASK 17.50 — DIAGNOSTICS PAGE: REAL CHECKS, HONEST SKIPS ===
+Date: 2026-12-04
+
+CHANGES
+- app/src-tauri/src/diagnostics.rs: every row is measured, never assumed.
+  * DB integrity is queried; the report fails with the real error when it cannot.
+  * Discovered apps/binaries are verified (`verify_app`), including a bounded
+    `--version`/`--mcp` probe that kills a timed-out child.
+  * Each configured provider is probed with a real model-list request (5 s
+    bound) — a stored key alone is no longer reported as PASS.
+  * Local inference requires a resolvable `llama-server` runtime and a non-empty
+    GGUF file; missing pieces are FAIL with a fix hint or SKIP when unconfigured.
+  * Health is a live `HealthService::get_snapshot()` sample; no unconditional
+    PASS remains. Without a health service the row is SKIPPED.
+- `cmd_diagnostics_run_all` takes the live HealthService; new
+  `cmd_diagnostics_export` returns `{generatedAt, checks}` (task 17.51 export).
+
+VERIFICATION
+  $ cargo test -p starship-control diagnostics
+    test health_is_skipped_without_a_service_instead_of_faked_as_pass ... ok
+    test diagnostics_serialize_with_the_ui_contract ... ok
+    2 passed / 0 failed
+  $ cargo clippy --workspace --all-targets -- -D warnings        PASS
+  $ cargo xtask check-no-fakes                                   PASS
+
+RESULT: PASS (backend truthfulness); live UI screenshot is a Manual Test item.

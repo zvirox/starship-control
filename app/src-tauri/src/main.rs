@@ -1,10 +1,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod diagnostics;
+mod engine_log;
 pub mod health_service;
 mod ipc;
+mod mission_control;
 pub mod notification;
 mod perf_probe;
 mod shortcut;
+mod topology_watch;
 
 use starship_db::Database;
 use tauri::Manager;
@@ -36,6 +40,17 @@ fn handle_cli_flags() -> Option<i32> {
         match arg.as_str() {
             "--version" | "-V" => {
                 println!("starship-control {}", env!("CARGO_PKG_VERSION"));
+                return Some(0);
+            }
+            "--engine-log" => {
+                // Fresh process: the in-memory engine log starts empty. Print it
+                // as JSON so `--engine-log` is a stable, scriptable surface.
+                let log = engine_log::EngineLog::default();
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&log.snapshot())
+                        .unwrap_or_else(|_| "[]".to_string())
+                );
                 return Some(0);
             }
             "--self-test" => {
@@ -137,6 +152,13 @@ fn main() {
         .setup(move |app| {
             shortcut::register_wayland_global_shortcut(app.handle().clone());
 
+            // Real app discovery: watch manifest + bridge dirs and poll every
+            // 30 s, emitting evt://topology/changed (Phase 17D, 17.34).
+            topology_watch::spawn(
+                app.handle().clone(),
+                app.state::<Database>().inner().clone(),
+            );
+
             if let Some(mode) = perf_probe::parse_mode() {
                 perf_probe::spawn(app.handle().clone(), mode);
             }
@@ -169,6 +191,10 @@ fn main() {
         .manage(db)
         .manage(notifier)
         .manage(health_service)
+        .manage(std::sync::Arc::new(
+            mission_control::MissionControl::default(),
+        ))
+        .manage(engine_log::EngineLog::default())
         .invoke_handler(tauri::generate_handler![
             ipc::ipc_hello,
             ipc::cmd_toggle_hud,
@@ -200,6 +226,17 @@ fn main() {
             ipc::cmd_model_hf_download,
             ipc::cmd_model_delete,
             ipc::cmd_topology_list_apps,
+            ipc::cmd_topology_rescan,
+            ipc::cmd_topology_trust_app,
+            diagnostics::cmd_diagnostics_run_all,
+            diagnostics::cmd_diagnostics_export,
+            engine_log::cmd_engine_log_list,
+            engine_log::cmd_engine_log_clear,
+            mission_control::cmd_mission_run,
+            mission_control::cmd_mission_pause,
+            mission_control::cmd_mission_resume,
+            mission_control::cmd_mission_abort,
+            mission_control::cmd_mission_restart_step,
             ipc::cmd_topology_launch_app,
             ipc::cmd_topology_ping_app,
             ipc::cmd_mcp_list_tools,

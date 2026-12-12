@@ -1,0 +1,31 @@
+=== TASK 17.40 — MISSION RUNNER COMPOSITION ===
+Date: 2026-12-04
+
+CHANGES
+- crates/starship-core/src/executor/runner.rs:
+  * Live-catalog validation skips steps already recorded complete and rejects
+    unknown tools with `plan.unknown_tool`.
+  * `Scheduler::ready_candidates` supplies every admissible step (not a
+    truncated queue), so a resource-blocked step cannot starve later steps.
+  * Each step carries `step_index`, is admitted by `AdmissionController`,
+    gated by `ApprovalGate`, executed through `ToolExecutor` with its timeout,
+    retried by `RetryPolicy`, and degraded by `FallbackEngine`.
+  * `step_result` is emitted for real tool output/errors; `RunnerEvents` emits
+    every mission transition plus step schedule/start/success/fail/cancel.
+  * On a non-recovered non-optional failure, dependent steps are transitively
+    cancelled (`StepEvent::Cancel` -> `StepState::Cancelled`).
+  * `resume` skips steps whose plan row is already `success` and re-runs the rest.
+- crates/starship-core/src/executor/progress.rs: snapshot contract is camelCase
+  with a numeric `missionId`, `elapsedMs`, and `etaRange` (no `eta`/`mission_id`).
+
+VERIFICATION
+  $ cargo test -p starship-core
+    92 passed / 0 failed
+    includes: runs_safe_steps_to_success, retries_transient_then_succeeds,
+    dependencies_are_respected, denied_approval_marks_mission_failed,
+    failed_step_cancels_dependents,
+    resume_skips_completed_steps_and_reruns_the_rest,
+    snapshot_matches_the_typescript_progress_contract
+  $ cargo clippy --workspace --all-targets -- -D warnings        PASS
+
+RESULT: PASS

@@ -1,0 +1,41 @@
+=== TASK 17.41 — MISSION IPC WIRING & REAL TRANSPORT EVENTS ===
+Date: 2026-12-04
+
+CHANGES
+- app/src-tauri/src/mission_control.rs implements
+  `cmd_mission_run`, `cmd_mission_pause`, `cmd_mission_resume`,
+  `cmd_mission_abort`, `cmd_mission_restart_step` on `Arc<MissionControl>`.
+  * Steps/DAG edges are rebuilt from the persisted plan + task sheet.
+  * Tool execution goes through `HybridExecutionRouter` (socket or trusted stdio).
+  * Tier 2/3 approval waits on the plan step's argument-bound approval row.
+- `TauriEvents` persists the replayable schema (`mission_transition` /
+  `step_transition` with serialized serde payloads), mirrors terminal states onto
+  plan rows, and emits camelCase `evt://step/state` and `evt://mission/state`.
+- `cmd_mission_restart_step` resets the plan row to `pending` and resumes, so the
+  step is genuinely re-executed; a step from another mission is refused.
+- Progress snapshots are emitted as `evt://mission/progress`; fallbacks as
+  `evt://mission/fallback`.
+
+VERIFICATION
+  $ cargo test -p starship-mock-app --test router_scenarios
+    healthy_scenario_returns_the_real_tool_result ... ok
+    crash_scenario_surfaces_a_typed_transport_error ... ok
+    hang_scenario_is_bounded_by_the_call_timeout ... ok
+    slow_progress_scenario_still_completes ... ok
+    a_repaired_app_can_be_retried_after_re_approval ... ok
+    an_untrusted_binary_is_never_executed ... ok
+    6 passed / 0 failed
+  $ cargo test -p starship-control mission_control
+    catalog_is_non_empty, control_token_pause_abort,
+    plan_step_states_map_to_the_ui_contract,
+    events_persist_in_the_replayable_schema,
+    build_steps_restores_dag_edges_from_the_tasksheet  ... ok
+  $ cargo test --workspace                                     254 passed / 0 failed / 1 ignored (27 suites)
+  $ cargo clippy --workspace --all-targets -- -D warnings      PASS
+
+NOTE
+- The crash/hang/slow-progress scenarios run the real mock process over the same
+  stdio transport the command path uses. The `kill -9`-core recovery card is a
+  UI/manual item and remains in the Manual Test Checklist (T-items).
+
+RESULT: PASS (transport + command wiring); manual core-kill UI proof pending.

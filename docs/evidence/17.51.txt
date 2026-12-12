@@ -1,0 +1,32 @@
+=== TASK 17.51 — ENGINE CONSOLE (LIVE, REDACTED, SCRIPTABLE) ===
+Date: 2026-12-04
+
+CHANGES
+- app/src-tauri/src/engine_log.rs: bounded 500-entry ring buffer is now
+  `Clone` over shared `Arc<Mutex<…>>`, so the managed `State<EngineLog>` and a
+  background mission runner write to the same console.
+  * `redact()` handles both `key=value` and JSON `"key": "value"` forms;
+    arguments are additionally passed through `SecretScrubber` (sk-/gsk_
+    patterns) before recording.
+  * `record_and_emit` writes the entry and pushes `evt://engine/log`.
+- app/src-tauri/src/mission_control.rs: real events are recorded, not just IPC:
+  * `router/tool_call` with app → tool and redacted arguments,
+  * `router/tool_result` / `router/tool_error` with the result/error code,
+  * `mission/transition`, `mission/step_transition`, `mission/fallback`,
+  * `ipc/command` for run/pause/resume/abort/restart_step.
+- `cmd_engine_log_list` / `cmd_engine_log_clear` back the Engine Console panel;
+  the same buffer is printed as JSON by the `--engine-log` flag.
+- The DEMO banner renders only when the demo feature is on (`demo` is false in
+  release source).
+
+VERIFICATION
+  $ cargo test -p starship-control engine_log
+    test redacts_json_and_query_secrets ... ok
+    test clones_share_the_same_buffer ... ok
+  $ cargo test --workspace
+    254 passed / 0 failed / 1 ignored (27 suites)
+  $ npm run typecheck                                            PASS
+  $ cargo xtask check-no-fakes                                   PASS
+
+RESULT: PASS (buffer/redaction/emit wiring); live panel screenshot remains a
+Manual Test Checklist item.

@@ -48,6 +48,10 @@ pub struct PlanRecord {
     pub approved_at: Option<String>,
     pub created_at: String,
     pub updated_at: String,
+    /// Which planner produced this plan: `"model"` or `"template"` (17.42).
+    pub planner_mode: String,
+    /// Whether a usable model produced it (false → template fallback).
+    pub model_usable: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

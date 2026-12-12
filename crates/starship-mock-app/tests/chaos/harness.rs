@@ -73,6 +73,8 @@ impl ChaosMission {
                 "Chaos plan",
                 "One mutating step",
                 &sample_sheet(),
+                "template",
+                false,
             )
             .expect("create plan");
         let step_id = db

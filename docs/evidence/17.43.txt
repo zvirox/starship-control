@@ -1,0 +1,31 @@
+=== TASK 17.43 — UI WIRING: RUN/PAUSE/ABORT, LIVE PROGRESS, RECOVERY ===
+Date: 2026-12-04
+
+CHANGES
+- app/src/components/cockpit/MissionTimelineView.tsx:
+  * Removed simulated initial `0.65` progress, `48s` elapsed and the fake ETA.
+    Progress, elapsed and ETA now come only from `evt://mission/progress`
+    (`missionProgress`, `elapsedMs`, `etaRange`); the default is empty/`—`.
+  * Mission lifecycle comes from `evt://mission/state`; the elapsed ticker runs
+    only while the mission is actually `running`.
+  * `evt://step/state` applies per-step overrides (state/attempt/error) keyed by
+    plan `stepId`, then refetches the timeline; steps render only from the real
+    active plan (no sample DAG).
+  * Failed steps render a recovery card with a **Restart <tool>** button that
+    calls `cmd_mission_restart_step` and resumes the runner.
+  * Retry count and fallback rung/reason are shown from real events; the event
+    drawer shows the persisted mission_events payloads.
+- app/src/types/ipc.ts: `TimelineStepItem` gained `stepId`; progress and step
+  payloads match the Rust serde contracts.
+
+VERIFICATION
+  $ npm run typecheck                                            PASS
+  $ npm run lint                                                 PASS
+  $ npm run check:linear
+    check:linear PASSED: shared Linear tokens, Violet accent, no raw colors,
+    no green, no blur or extra shadows.
+  $ cargo xtask check-no-fakes
+    check-no-fakes: PASS — no simulation or invented telemetry in release source
+
+RESULT: PASS (static/type gates); visual screenshots on a live mission are a
+Manual Test Checklist item.

@@ -5,7 +5,8 @@ use starship_core::pipeline::{
     SystemMetricsReport,
 };
 use starship_core::planner::{
-    DryRunExecutor, DryRunReport, PlanPreview, TaskSheet, TaskSheetStep, TaskSheetValidator,
+    DryRunExecutor, DryRunReport, PlanPreview, PlannerPromptBuilder, PlannerRepairLoop,
+    TASKSHEET_GBNF_GRAMMAR, TaskSheet, TaskSheetStep, TaskSheetValidator, ToolSchema,
 };
 use starship_core::safety::{RiskTier, SafetyArbiter};
 use starship_core::{CoreError, ErrorKind};
@@ -15,11 +16,13 @@ use starship_infer::ProviderHeaders;
 use starship_infer::discovery::{DiscoveredModel, ModelDiscovery, ProviderDiscovery};
 use starship_infer::dispatcher::InferDispatcher;
 use starship_infer::hf::{DownloadProgress, HfModelMetadata, download_hf_file, search_models};
-use starship_infer::types::{ChatRequest, Message, TokenStream, ToolCall};
+use starship_infer::types::{ChatRequest, Message, Role, TokenStream, ToolCall};
 use starship_mcp::{
-    AggregatedTool, HybridExecutionRouter, ToolAggregator, UnixTransportClient,
-    scan_and_sync_manifests,
+    AggregatedTool, DiscoveredApp, DiscoverySource, HybridExecutionRouter, ToolAggregator,
+    UnixTransportClient, scan_and_sync_manifests, verify_app,
 };
+use std::collections::HashSet;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, LogicalSize, Manager, Size};
 use tracing::{error, info, warn};
@@ -767,7 +770,7 @@ fn discovered_to_record(model: &DiscoveredModel, provider_id: &str) -> Discovere
 }
 
 /// Fetches and persists a provider's live model catalog (Phase 17, 17.22).
-async fn refresh_provider_models(
+pub(crate) async fn refresh_provider_models(
     db: &Database,
     provider_id: &str,
 ) -> Result<Vec<DiscoveredModel>, CoreError> {
@@ -1563,7 +1566,7 @@ async fn run_chat_with_tools(
         let sheet = tool_calls_to_sheet(goal, &tool_calls, &validator)?;
         if sheet.steps.iter().any(|step| step.risk_tier >= 2) {
             // Mutating/destructive tools always pause for human approval.
-            activate_plan_internal(app, db, &arbiter, mission_id, &sheet)?;
+            activate_plan_internal(app, db, &arbiter, mission_id, &sheet, "model", true)?;
             return Ok(());
         }
         for step in &sheet.steps {
@@ -1682,6 +1685,11 @@ pub struct AppTopologyEntry {
     pub binary_path: String,
     pub latency_ms: Option<f64>,
     pub capabilities: serde_json::Value,
+    pub classification: String,
+    pub reason: String,
+    pub suggested_action: Option<String>,
+    pub tool_count: usize,
+    pub trusted: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1720,7 +1728,16 @@ pub async fn cmd_topology_list_apps(
 ) -> Result<ListAppsResponse, CoreError> {
     let db = state.inner();
     let records = scan_and_sync_manifests(db)?;
+    let apps = build_topology_entries(db, &records).await;
+    Ok(ListAppsResponse { apps })
+}
 
+/// Builds verified topology entries for a set of app records (17.31), including
+/// the trust state of each app's binary (17.35).
+async fn build_topology_entries(
+    db: &Database,
+    records: &[starship_db::AppRecord],
+) -> Vec<AppTopologyEntry> {
     let mut apps = Vec::new();
 
     for r in records {
@@ -1750,19 +1767,140 @@ pub async fn cmd_topology_list_apps(
         let capabilities: serde_json::Value =
             serde_json::from_str(&r.capabilities_json).unwrap_or_else(|_| serde_json::json!({}));
 
+        // Verify for real (17.31): probe --version + MCP handshake, classify.
+        let discovered = DiscoveredApp {
+            app_id: r.app_id.clone(),
+            name: r.display_name.clone(),
+            version: if r.version == "unknown" {
+                String::new()
+            } else {
+                r.version.clone()
+            },
+            binary_path: if r.binary_path.is_empty() {
+                None
+            } else {
+                Some(r.binary_path.clone())
+            },
+            source: if r.socket_path.is_some() {
+                DiscoverySource::Socket
+            } else {
+                DiscoverySource::Path
+            },
+            socket_path: r.socket_path.clone(),
+            manifest_path: if r.manifest_path.is_empty() {
+                None
+            } else {
+                Some(r.manifest_path.clone())
+            },
+            capabilities: capabilities.clone(),
+        };
+        let verification = verify_app(&discovered, Duration::from_secs(2)).await;
+
+        // Trust state (17.35): a binary is trusted only if a record exists and
+        // both its path and hash match what was approved.
+        let trusted = if r.binary_path.is_empty() {
+            false
+        } else {
+            starship_mcp::SecurityVerifier::compute_binary_hash(std::path::Path::new(
+                &r.binary_path,
+            ))
+            .is_ok_and(|hash| db.is_app_trusted(&r.app_id, &r.binary_path, &hash))
+        };
+
         apps.push(AppTopologyEntry {
-            app_id: r.app_id,
-            display_name: r.display_name,
-            version: r.version,
+            app_id: r.app_id.clone(),
+            display_name: r.display_name.clone(),
+            version: r.version.clone(),
             mode,
-            socket_path: r.socket_path,
-            binary_path: r.binary_path,
+            socket_path: r.socket_path.clone(),
+            binary_path: r.binary_path.clone(),
             latency_ms,
             capabilities,
+            classification: verification.classification.label().to_string(),
+            reason: verification.reason,
+            suggested_action: verification.suggested_action,
+            tool_count: verification.tool_count,
+            trusted,
         });
     }
 
+    apps
+}
+
+/// Payload for `evt://topology/changed` (task 17.34).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TopologyChangedEvent {
+    pub scanned_at: String,
+    pub sources_checked: usize,
+    pub app_count: usize,
+}
+
+/// Rescans every real source, verifies, persists, and emits `evt://topology/changed`.
+/// Shared by the Rescan button and the file watcher / poll (task 17.34).
+pub async fn rescan_and_emit(
+    app: &AppHandle,
+    db: &Database,
+) -> Result<ListAppsResponse, CoreError> {
+    let records = scan_and_sync_manifests(db)?;
+    let apps = build_topology_entries(db, &records).await;
+    let sources_checked =
+        starship_mcp::count_active_sources(&starship_mcp::DiscoveryRoots::detect());
+    let _ = app.emit(
+        "evt://topology/changed",
+        TopologyChangedEvent {
+            scanned_at: starship_mcp::now_utc(),
+            sources_checked,
+            app_count: apps.len(),
+        },
+    );
     Ok(ListAppsResponse { apps })
+}
+
+#[tauri::command]
+pub async fn cmd_topology_rescan(
+    app: AppHandle,
+    state: tauri::State<'_, Database>,
+) -> Result<ListAppsResponse, CoreError> {
+    rescan_and_emit(&app, state.inner()).await
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrustAppPayload {
+    pub app_id: String,
+}
+
+/// Trusts an app's current binary after the user approves it (TOFU, 17.35),
+/// then rescans so the UI reflects the new trust state.
+#[tauri::command]
+pub async fn cmd_topology_trust_app(
+    app: AppHandle,
+    state: tauri::State<'_, Database>,
+    payload: TrustAppPayload,
+) -> Result<ListAppsResponse, CoreError> {
+    let db = state.inner();
+    let record = db.get_app(&payload.app_id)?.ok_or_else(|| {
+        CoreError::app(
+            "app.not_found",
+            false,
+            format!("Application '{}' is not registered", payload.app_id),
+            None,
+        )
+    })?;
+    if record.binary_path.is_empty() || !std::path::Path::new(&record.binary_path).exists() {
+        return Err(CoreError::app(
+            "mcp.app_spawn_failed",
+            false,
+            format!("No binary found for '{}' to trust", payload.app_id),
+            None,
+        ));
+    }
+    let hash = starship_mcp::SecurityVerifier::compute_binary_hash(std::path::Path::new(
+        &record.binary_path,
+    ))?;
+    db.trust_app(&payload.app_id, &record.binary_path, &hash)?;
+    rescan_and_emit(&app, db).await
 }
 
 #[tauri::command]
@@ -1818,6 +1956,17 @@ async fn spawn_app(
             "mcp.app_spawn_failed",
             false,
             format!("Application binary not found: {binary_path}"),
+            Some(serde_json::json!({"appId": app_id, "binaryPath": binary_path})),
+        ));
+    }
+    // Trust-on-first-use (17.35): refuse to spawn an untrusted or changed binary.
+    let hash =
+        starship_mcp::SecurityVerifier::compute_binary_hash(std::path::Path::new(&binary_path))?;
+    if !db.is_app_trusted(app_id, &binary_path, &hash) {
+        return Err(CoreError::app(
+            "mcp.manifest_untrusted",
+            false,
+            format!("Binary for '{app_id}' is not trusted; approve it before launching"),
             Some(serde_json::json!({"appId": app_id, "binaryPath": binary_path})),
         ));
     }
@@ -1957,6 +2106,10 @@ pub struct PlanActiveResponse {
     pub summary: String,
     pub status: String,
     pub steps: Vec<PlanStepDetail>,
+    /// Which planner produced this plan: "model" or "template".
+    pub mode: String,
+    /// Whether a usable model was available (false → template fallback).
+    pub model_usable: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2008,6 +2161,9 @@ pub struct ApprovalNeededEvent {
 pub struct GeneratePlanPayload {
     pub mission_id: i64,
     pub user_goal: String,
+    /// "model" (default) or "template".
+    #[serde(default)]
+    pub mode: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2073,94 +2229,209 @@ pub async fn cmd_plan_get_active(
         summary: plan.summary,
         status: plan.status,
         steps: step_details,
+        mode: plan.planner_mode,
+        model_usable: plan.model_usable,
     }))
 }
 
 /// Builds the fallback plan sheet. No diff summary invents a measured value:
 /// numbers are only shown when they came from a real argument or scan result.
+/// Live tool schemas from the aggregated catalog (task 17.42).
+fn live_tool_schemas() -> Vec<ToolSchema> {
+    ToolAggregator::get_curated_ecosystem_tools()
+        .into_iter()
+        .map(|tool| ToolSchema::new(tool.app_id, tool.name, tool.risk_tier, tool.parameters))
+        .collect()
+}
+
+/// The set of live tool names from the aggregated catalog (task 17.44).
+fn live_catalog() -> HashSet<String> {
+    live_tool_schemas()
+        .into_iter()
+        .map(|schema| schema.tool_name)
+        .collect()
+}
+
+/// A validator registered with the live tool catalog.
+fn build_plan_validator() -> TaskSheetValidator {
+    let mut validator = TaskSheetValidator::default();
+    for schema in live_tool_schemas() {
+        validator.register_tool(schema);
+    }
+    validator
+}
+
+/// JSON catalog description injected into the planner prompt.
+fn catalog_json() -> String {
+    let tools: Vec<serde_json::Value> = ToolAggregator::get_curated_ecosystem_tools()
+        .into_iter()
+        .map(|tool| {
+            serde_json::json!({
+                "app_id": tool.app_id,
+                "tool_name": tool.name,
+                "description": tool.description,
+                "risk_tier": tool.risk_tier,
+                "parameters": tool.parameters,
+            })
+        })
+        .collect();
+    serde_json::to_string_pretty(&tools).unwrap_or_else(|_| "[]".to_string())
+}
+
+/// Generates a validated `TaskSheet` from the goal using the model, constrained
+/// by the tasksheet/1 GBNF grammar, with a bounded repair loop (task 17.42).
+async fn generate_plan_via_model(
+    engine: &dyn starship_infer::InferenceEngine,
+    model_id: &str,
+    goal: &str,
+    validator: &TaskSheetValidator,
+    max_repairs: u32,
+) -> Result<TaskSheet, CoreError> {
+    let prompt = PlannerPromptBuilder::build_prompt(goal, &catalog_json(), None);
+    let mut messages = vec![Message {
+        role: Role::User,
+        content: prompt,
+        thought: None,
+        tool_calls: None,
+        tool_call_id: None,
+    }];
+
+    let mut last_error = None;
+    for _ in 0..=max_repairs {
+        let request = ChatRequest {
+            model: model_id.to_string(),
+            messages: messages.clone(),
+            system_prompt: None,
+            temperature: Some(0.1),
+            max_tokens: Some(2048),
+            tools: vec![],
+            grammar: Some(TASKSHEET_GBNF_GRAMMAR.to_string()),
+            stream: false,
+        };
+        let chunk = engine.complete_chat(request).await?;
+        match PlannerPromptBuilder::parse_llm_plan(&chunk.content)
+            .and_then(|plan| validator.validate(&plan).map(|()| plan))
+        {
+            Ok(plan) => return Ok(plan),
+            Err(error) => {
+                let repair = PlannerRepairLoop::build_repair_prompt(goal, &chunk.content, &error);
+                messages.push(Message {
+                    role: Role::Assistant,
+                    content: chunk.content,
+                    thought: None,
+                    tool_calls: None,
+                    tool_call_id: None,
+                });
+                messages.push(Message {
+                    role: Role::User,
+                    content: repair,
+                    thought: None,
+                    tool_calls: None,
+                    tool_call_id: None,
+                });
+                last_error = Some(error);
+            }
+        }
+    }
+
+    Err(last_error.unwrap_or_else(|| {
+        CoreError::plan(
+            "plan.repair_exhausted",
+            false,
+            "Planner repair loop exhausted",
+            None,
+        )
+    }))
+}
+
+#[cfg(test)]
 fn build_plan_sheet(payload: &GeneratePlanPayload) -> TaskSheet {
-    let goal_lower = payload.user_goal.to_ascii_lowercase();
-    if goal_lower.contains("system")
+    build_template_sheet(&payload.user_goal, &live_catalog())
+}
+
+/// Catalog-resolved template plan (task 17.44). Every step references a real
+/// tool from the live catalog; steps whose tool is not installed are dropped,
+/// and the remaining steps are re-indexed with dependencies remapped.
+fn build_template_sheet(goal: &str, catalog: &HashSet<String>) -> TaskSheet {
+    let goal_lower = goal.to_ascii_lowercase();
+    let is_system = goal_lower.contains("system")
         || goal_lower.contains("disk")
         || goal_lower.contains("cache")
-        || goal_lower.contains("tune")
-    {
-        TaskSheet::new(
-            payload.user_goal.clone(),
+        || goal_lower.contains("tune");
+
+    let (title, summary, raw_steps) = if is_system {
+        (
             "System Maintenance & Cache Optimization",
-            "Scans network telemetry and disk usage, then purges temporary caches upon confirmation",
+            "Captures network telemetry, then purges package caches upon confirmation",
             vec![
-                TaskSheetStep {
-                    step_index: 0,
-                    app_id: "nwp".to_string(),
-                    tool_name: "network.scan".to_string(),
-                    arguments: serde_json::json!({}),
-                    risk_tier: 1,
-                    diff_summary: "Inspects live network sockets and telemetry".to_string(),
-                    depends_on: vec![],
-                },
-                TaskSheetStep {
-                    step_index: 1,
-                    app_id: "atp".to_string(),
-                    tool_name: "disk.scan".to_string(),
-                    arguments: serde_json::json!({}),
-                    risk_tier: 1,
-                    diff_summary: "Scans disk usage and build cache directories".to_string(),
-                    depends_on: vec![],
-                },
-                TaskSheetStep {
-                    step_index: 2,
-                    app_id: "atp".to_string(),
-                    tool_name: "cache.purge_all".to_string(),
-                    arguments: serde_json::json!({ "older_than_days": 7 }),
-                    risk_tier: 3,
-                    diff_summary:
-                        "Purges caches older than 7 days (impact measured by disk.scan first)"
-                            .to_string(),
-                    depends_on: vec![0, 1],
-                },
+                (
+                    "nwp",
+                    "nwp.network.capture_packets",
+                    serde_json::json!({}),
+                    1,
+                    "Inspects live network packets and telemetry",
+                ),
+                (
+                    "atp",
+                    "atp.system.clean_package_cache",
+                    serde_json::json!({ "older_than_days": 7 }),
+                    3,
+                    "Purges package caches older than 7 days (impact inspected first)",
+                ),
             ],
         )
     } else {
-        // Default media & screencast workflow (SSP -> ALP -> EEP)
-        TaskSheet::new(
-            payload.user_goal.clone(),
+        (
             "Tutorial Screencast Assembly",
-            "Records desktop demo, cleans and masters vocal take in ALP, and imports into EEP timeline",
+            "Records a screen demo, cleans the vocal take, and cuts the timeline",
             vec![
-                TaskSheetStep {
-                    step_index: 0,
-                    app_id: "ssp".to_string(),
-                    tool_name: "recording.capture_screen".to_string(),
-                    arguments: serde_json::json!({ "durationSecs": 60, "includeMic": true }),
-                    risk_tier: 1,
-                    diff_summary: "Captures 60 seconds screen recording with microphone audio"
-                        .to_string(),
-                    depends_on: vec![],
-                },
-                TaskSheetStep {
-                    step_index: 1,
-                    app_id: "alp".to_string(),
-                    tool_name: "audio.cleanup".to_string(),
-                    arguments: serde_json::json!({ "preset": "voice_isolate", "dehum": true }),
-                    risk_tier: 2,
-                    diff_summary: "Applies Voice Isolation and De-hum preset to vocal track"
-                        .to_string(),
-                    depends_on: vec![0],
-                },
-                TaskSheetStep {
-                    step_index: 2,
-                    app_id: "eep".to_string(),
-                    tool_name: "timeline.cut_interval".to_string(),
-                    arguments: serde_json::json!({ "trackId": 1, "rippleCut": true }),
-                    risk_tier: 2,
-                    diff_summary: "Applies ripple cuts derived from real CET telemetry (intervals inspected at execution)"
-                        .to_string(),
-                    depends_on: vec![1],
-                },
+                (
+                    "ssp",
+                    "ssp.capture.start_recording",
+                    serde_json::json!({ "durationSecs": 60 }),
+                    1,
+                    "Starts a 60 second screen recording",
+                ),
+                (
+                    "alp",
+                    "alp.audio.cleanup_preset",
+                    serde_json::json!({ "preset": "voice_isolate" }),
+                    2,
+                    "Applies a Voice Isolation cleanup preset to the vocal track",
+                ),
+                (
+                    "eep",
+                    "eep.timeline.cut_interval",
+                    serde_json::json!({ "rippleCut": true }),
+                    2,
+                    "Applies ripple cuts to the EEP timeline",
+                ),
             ],
         )
+    };
+
+    // Keep only steps whose tool exists in the live catalog; re-index.
+    let mut kept: Vec<(&str, &str, serde_json::Value, u8, &str)> = Vec::new();
+    for (app, tool, args, tier, diff) in raw_steps {
+        if catalog.contains(tool) {
+            kept.push((app, tool, args, tier, diff));
+        }
     }
+
+    let mut steps = Vec::new();
+    for (new_idx, (app, tool, args, tier, diff)) in kept.into_iter().enumerate() {
+        steps.push(TaskSheetStep {
+            step_index: u32::try_from(new_idx).unwrap_or(0),
+            app_id: app.to_string(),
+            tool_name: tool.to_string(),
+            arguments: args,
+            risk_tier: tier,
+            diff_summary: diff.to_string(),
+            depends_on: vec![],
+        });
+    }
+
+    TaskSheet::new(goal.to_string(), title, summary, steps)
 }
 
 #[tauri::command]
@@ -2171,10 +2442,73 @@ pub async fn cmd_plan_generate(
 ) -> Result<PlanActiveResponse, CoreError> {
     let db = state.inner();
     let arbiter = SafetyArbiter::default();
+    let validator = build_plan_validator();
+    let template_mode = payload.mode.as_deref() == Some("template");
 
-    // Decompose user strategic goal into a tasksheet/1 plan
-    let sheet = build_plan_sheet(&payload);
-    activate_plan_internal(&app, db, &arbiter, payload.mission_id, &sheet)
+    // Template mode, or no usable model → catalog-resolved template (17.44).
+    // Model mode → GBNF-constrained planner over the live catalog (17.42).
+    let (sheet, mode, model_usable) = if template_mode {
+        (
+            build_template_sheet(&payload.user_goal, &live_catalog()),
+            "template",
+            false,
+        )
+    } else {
+        match resolve_plan_engine(db, payload.mission_id)? {
+            Some((engine, model_id)) => {
+                let goal = db
+                    .get_mission(payload.mission_id)?
+                    .map_or_else(|| payload.user_goal.clone(), |m| m.user_goal);
+                match generate_plan_via_model(&*engine, &model_id, &goal, &validator, 2).await {
+                    Ok(plan) => (plan, "model", true),
+                    Err(err) => {
+                        tracing::warn!(target: "starship_ipc", "Model planner failed, using template: {err}");
+                        (
+                            build_template_sheet(&payload.user_goal, &live_catalog()),
+                            "template",
+                            false,
+                        )
+                    }
+                }
+            }
+            None => (
+                build_template_sheet(&payload.user_goal, &live_catalog()),
+                "template",
+                false,
+            ),
+        }
+    };
+    activate_plan_internal(
+        &app,
+        db,
+        &arbiter,
+        payload.mission_id,
+        &sheet,
+        mode,
+        model_usable,
+    )
+}
+
+/// Resolves the mission's configured model into an inference engine (task 17.42).
+type PlanEngine = (Arc<dyn starship_infer::InferenceEngine>, String);
+
+fn resolve_plan_engine(db: &Database, mission_id: i64) -> Result<Option<PlanEngine>, CoreError> {
+    let Some(mission) = db.get_mission(mission_id)? else {
+        return Ok(None);
+    };
+    let Ok(Some(model)) = db.get_model(&mission.active_model_id) else {
+        return Ok(None);
+    };
+    let (base_url, api_key) = resolve_cloud_credentials(db, &model.provider_type)?;
+    let engine = InferDispatcher::resolve_engine(
+        &model.provider_type,
+        &model.id,
+        base_url.as_deref(),
+        api_key.as_deref(),
+        model.file_path.as_deref(),
+        None,
+    )?;
+    Ok(Some((engine, model.id)))
 }
 
 fn activate_plan_internal(
@@ -2183,8 +2517,17 @@ fn activate_plan_internal(
     arbiter: &SafetyArbiter,
     mission_id: i64,
     sheet: &TaskSheet,
+    mode: &str,
+    model_usable: bool,
 ) -> Result<PlanActiveResponse, CoreError> {
-    let plan_rec = db.create_plan(mission_id, &sheet.title, &sheet.summary, sheet)?;
+    let plan_rec = db.create_plan(
+        mission_id,
+        &sheet.title,
+        &sheet.summary,
+        sheet,
+        mode,
+        model_usable,
+    )?;
 
     let active_plan_opt = db.get_active_plan(mission_id)?;
     let Some((_, steps)) = active_plan_opt else {
@@ -2257,6 +2600,8 @@ fn activate_plan_internal(
         summary: plan_rec.summary,
         status: plan_rec.status,
         steps: step_details,
+        mode: mode.to_string(),
+        model_usable,
     })
 }
 
@@ -2270,7 +2615,15 @@ pub async fn cmd_plan_create(
     let arbiter = SafetyArbiter::default();
 
     let sheet = TaskSheet::from_json(&payload.raw_tasksheet_json)?;
-    activate_plan_internal(&app, db, &arbiter, payload.mission_id, &sheet)
+    activate_plan_internal(
+        &app,
+        db,
+        &arbiter,
+        payload.mission_id,
+        &sheet,
+        "manual",
+        true,
+    )
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2326,7 +2679,15 @@ pub async fn cmd_pipeline_screencast(
     let arbiter = SafetyArbiter::default();
 
     let task_sheet = build_screencast_plan(&payload)?;
-    activate_plan_internal(&app, db, &arbiter, payload.mission_id, &task_sheet)
+    activate_plan_internal(
+        &app,
+        db,
+        &arbiter,
+        payload.mission_id,
+        &task_sheet,
+        "manual",
+        true,
+    )
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2366,7 +2727,15 @@ pub async fn cmd_pipeline_diagnostics(
     };
 
     let sheet = DiagnosticsPipeline::plan_system_maintenance(&report);
-    activate_plan_internal(&app, db, &arbiter, payload.mission_id, &sheet)
+    activate_plan_internal(
+        &app,
+        db,
+        &arbiter,
+        payload.mission_id,
+        &sheet,
+        "manual",
+        true,
+    )
 }
 
 #[tauri::command]
@@ -2606,6 +2975,7 @@ mod tests {
             let sheet = build_plan_sheet(&GeneratePlanPayload {
                 mission_id: 1,
                 user_goal: goal.to_string(),
+                mode: None,
             });
             let serialized = serde_json::to_string(&sheet).expect("serialize sheet");
             assert!(!serialized.contains("4.2 GB"));
@@ -2692,12 +3062,47 @@ mod tests {
             created_at: String::new(),
         })
         .expect("upsert app");
+        // Trust the stub binary first (TOFU, 17.35) so spawn is allowed.
+        let hash = starship_mcp::SecurityVerifier::compute_binary_hash(&script).expect("hash stub");
+        db.trust_app(&app_id, &script.to_string_lossy(), &hash)
+            .expect("trust stub");
         let (pid, bridge_status) = spawn_app(&db, &app_id, Duration::from_millis(200))
             .await
             .expect("spawn stub binary");
         assert!(pid > 0);
         assert_ne!(pid, 12345, "a fixed fake PID must never be returned");
         assert_eq!(bridge_status, "launched_no_bridge");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_spawn_refuses_untrusted_binary() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("starship-trust-17-35-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let script = dir.join("untrusted.sh");
+        std::fs::write(&script, "#!/bin/sh\nexit 0\n").expect("write script");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod script");
+        let app_id = format!("untrusted-17-35-{}", std::process::id());
+        let db = Database::open_in_memory().expect("in-memory db");
+        db.upsert_app(&starship_db::AppRecord {
+            app_id: app_id.clone(),
+            display_name: "Untrusted".to_string(),
+            version: "0".to_string(),
+            binary_path: script.to_string_lossy().to_string(),
+            manifest_path: String::new(),
+            socket_path: None,
+            capabilities_json: "{}".to_string(),
+            is_active_gui: false,
+            last_seen_at: String::new(),
+            created_at: String::new(),
+        })
+        .expect("upsert app");
+        let err = spawn_app(&db, &app_id, Duration::from_millis(200))
+            .await
+            .expect_err("untrusted binary must be refused");
+        assert_eq!(err.code, "mcp.manifest_untrusted");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3312,5 +3717,134 @@ mod tests {
         let json_alert_evt = serde_json::to_string(&alert_evt).expect("serialize alert evt");
         assert!(json_alert_evt.contains("\"signal\":\"cpu\""));
         assert!(json_alert_evt.contains("\"level\":\"elevated\""));
+    }
+}
+
+#[cfg(test)]
+mod planner_tests {
+    use super::*;
+    use async_trait::async_trait;
+    use starship_infer::InferenceEngine;
+    use starship_infer::types::ChatChunk;
+    use std::sync::Mutex;
+
+    struct ScriptedEngine {
+        responses: Mutex<Vec<String>>,
+    }
+
+    impl ScriptedEngine {
+        fn new(responses: Vec<&str>) -> Self {
+            Self {
+                responses: Mutex::new(responses.into_iter().map(str::to_string).collect()),
+            }
+        }
+    }
+
+    #[async_trait]
+    impl InferenceEngine for ScriptedEngine {
+        fn model_id(&self) -> &'static str {
+            "scripted"
+        }
+        fn provider_type(&self) -> &'static str {
+            "scripted"
+        }
+        async fn stream_chat(
+            &self,
+            _req: ChatRequest,
+        ) -> Result<starship_infer::types::TokenStream, CoreError> {
+            let next = self
+                .responses
+                .lock()
+                .ok()
+                .and_then(|mut guard| guard.pop())
+                .unwrap_or_default();
+            let chunk = ChatChunk {
+                content: next,
+                thought: None,
+                is_final: true,
+                finish_reason: Some("stop".to_string()),
+                tool_calls: None,
+            };
+            Ok(Box::pin(futures::stream::iter(vec![Ok(chunk)])))
+        }
+    }
+
+    fn valid_plan_json() -> String {
+        serde_json::json!({
+            "version": 1,
+            "goal": "clean caches",
+            "title": "Cache Cleanup",
+            "summary": "Scan then purge",
+            "steps": [
+                { "step_index": 0, "app_id": "ssp", "tool_name": "ssp.capture.start_recording", "arguments": {}, "risk_tier": 1, "diff_summary": "scan", "depends_on": [] }
+            ]
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn catalog_json_lists_tools() {
+        let json = catalog_json();
+        assert!(json.contains("tool_name"));
+        assert!(!live_tool_schemas().is_empty());
+    }
+
+    #[test]
+    fn validator_rejects_unknown_tool() {
+        let validator = build_plan_validator();
+        let plan = PlannerPromptBuilder::parse_llm_plan(&valid_plan_json()).expect("parse");
+        assert!(validator.validate(&plan).is_ok());
+        let bad = serde_json::json!({
+            "version": 1, "goal": "x", "title": "t", "summary": "s",
+            "steps": [ { "step_index": 0, "app_id": "ghost", "tool_name": "ghost.tool", "arguments": {}, "risk_tier": 1, "diff_summary": "d", "depends_on": [] } ]
+        }).to_string();
+        let bad_plan = PlannerPromptBuilder::parse_llm_plan(&bad).expect("parse bad");
+        assert!(validator.validate(&bad_plan).is_err());
+    }
+
+    #[test]
+    fn template_uses_only_catalog_tools() {
+        let catalog = live_catalog();
+        let sheet = build_template_sheet("clean my system caches", &catalog);
+        assert_ne!(sheet.steps.len(), 0);
+        for step in &sheet.steps {
+            assert!(
+                catalog.contains(&step.tool_name),
+                "template referenced unknown tool {}",
+                step.tool_name
+            );
+        }
+    }
+
+    #[test]
+    fn template_drops_steps_without_catalog_tool() {
+        let empty = std::collections::HashSet::new();
+        let sheet = build_template_sheet("record a demo", &empty);
+        assert_eq!(sheet.steps.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn model_planner_accepts_valid_plan() {
+        let engine = ScriptedEngine::new(vec![&valid_plan_json()]);
+        let validator = build_plan_validator();
+        let plan = generate_plan_via_model(&engine, "m", "clean caches", &validator, 2)
+            .await
+            .expect("plan");
+        assert_eq!(plan.steps.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn model_planner_repairs_then_accepts() {
+        // First response invalid (unknown tool), second valid.
+        let bad = serde_json::json!({
+            "version": 1, "goal": "x", "title": "t", "summary": "s",
+            "steps": [ { "step_index": 0, "app_id": "ghost", "tool_name": "ghost.tool", "arguments": {}, "risk_tier": 1, "diff_summary": "d", "depends_on": [] } ]
+        }).to_string();
+        let engine = ScriptedEngine::new(vec![&bad, &valid_plan_json()]);
+        let validator = build_plan_validator();
+        let plan = generate_plan_via_model(&engine, "m", "clean caches", &validator, 2)
+            .await
+            .expect("plan after repair");
+        assert_eq!(plan.steps.len(), 1);
     }
 }

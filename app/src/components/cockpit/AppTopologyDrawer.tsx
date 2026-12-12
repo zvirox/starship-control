@@ -6,6 +6,7 @@ import type {
   AppTopologyEntry,
   ListAppsResponse,
   TopologyAppStateEvent,
+  TopologyChangedEvent,
   LaunchAppResponse,
 } from "../../types/ipc";
 
@@ -13,6 +14,8 @@ export const AppTopologyDrawer: React.FC = () => {
   const [apps, setApps] = useState<AppTopologyEntry[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [launchingAppId, setLaunchingAppId] = useState<string | null>(null);
+  const [rescanning, setRescanning] = useState<boolean>(false);
+  const [scanMeta, setScanMeta] = useState<TopologyChangedEvent | null>(null);
 
   const fetchApps = async () => {
     try {
@@ -20,58 +23,8 @@ export const AppTopologyDrawer: React.FC = () => {
       setApps(res.apps);
     } catch (err: unknown) {
       console.warn("Topology drawer fetch fallback:", err);
-      setApps([
-        {
-          appId: "eep",
-          displayName: "Easy Edits Pro",
-          version: "0.1.2",
-          mode: "live_gui",
-          socketPath: "/run/user/1000/starship/bridges/eep.sock",
-          binaryPath: "/usr/bin/easy-edits-pro",
-          latencyMs: 0.4,
-          capabilities: { videoEditing: true, timelineControl: true },
-        },
-        {
-          appId: "ssp",
-          displayName: "ScreenStudio Pro",
-          version: "0.2.0",
-          mode: "live_gui",
-          socketPath: "/run/user/1000/starship/bridges/ssp.sock",
-          binaryPath: "/usr/bin/screenstudio-pro",
-          latencyMs: 0.6,
-          capabilities: { screenRecording: true },
-        },
-        {
-          appId: "alp",
-          displayName: "Audio Labs Pro",
-          version: "0.1.0",
-          mode: "offline",
-          socketPath: "/run/user/1000/starship/bridges/alp.sock",
-          binaryPath: "/usr/bin/audio-labs-pro",
-          latencyMs: null,
-          capabilities: { voiceStudio: true },
-        },
-        {
-          appId: "nwp",
-          displayName: "Net Watch Pro",
-          version: "0.1.1",
-          mode: "headless_cli",
-          socketPath: null,
-          binaryPath: "/usr/bin/net-watch-pro",
-          latencyMs: null,
-          capabilities: { ebpfMonitor: true },
-        },
-        {
-          appId: "atp",
-          displayName: "Agentic Tuneup Pro",
-          version: "0.1.0",
-          mode: "offline",
-          socketPath: null,
-          binaryPath: "/usr/bin/agentic-tuneup-pro",
-          latencyMs: null,
-          capabilities: { packageCleaner: true },
-        },
-      ]);
+      // No invented entries (Phase 17D): show an honest empty state on error.
+      setApps([]);
     } finally {
       setLoading(false);
     }
@@ -107,6 +60,54 @@ export const AppTopologyDrawer: React.FC = () => {
     };
   }, []);
 
+  const handleRescan = async () => {
+    setRescanning(true);
+    try {
+      const res = await invoke<ListAppsResponse>("cmd_topology_rescan");
+      setApps(res.apps);
+    } catch (err: unknown) {
+      console.warn("Rescan failed:", err);
+      setApps([]);
+    } finally {
+      setRescanning(false);
+    }
+  };
+
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    async function setupChanged() {
+      try {
+        unlisten = await listen<TopologyChangedEvent>(
+          "evt://topology/changed",
+          (event) => {
+            setScanMeta(event.payload);
+            fetchApps();
+          }
+        );
+      } catch (e) {
+        console.warn("Changed listener error:", e);
+      }
+    }
+    setupChanged();
+    return () => {
+      if (unlisten) unlisten();
+    };
+  }, []);
+
+  const handleTrust = async (appId: string) => {
+    setLaunchingAppId(appId);
+    try {
+      const res = await invoke<ListAppsResponse>("cmd_topology_trust_app", {
+        payload: { appId },
+      });
+      setApps(res.apps);
+    } catch (err: unknown) {
+      console.warn("Trust failed:", err);
+    } finally {
+      setLaunchingAppId(null);
+    }
+  };
+
   const handleLaunch = async (appId: string) => {
     setLaunchingAppId(appId);
     try {
@@ -135,13 +136,20 @@ export const AppTopologyDrawer: React.FC = () => {
           </div>
           <button
             type="button"
-            onClick={fetchApps}
-            title="Refresh app connections"
-            className="flex size-7 items-center justify-center rounded-[6px] border border-[var(--border)] bg-[var(--bg-surface-2)] text-[var(--text-muted)] transition-colors duration-150 hover:border-[var(--border-strong)] hover:text-[var(--text)] focus-ring cursor-pointer"
+            onClick={handleRescan}
+            disabled={rescanning}
+            title="Rescan installed apps"
+            className="flex size-7 items-center justify-center rounded-[6px] border border-[var(--border)] bg-[var(--bg-surface-2)] text-[var(--text-muted)] transition-colors duration-150 hover:border-[var(--border-strong)] hover:text-[var(--text)] disabled:opacity-40 focus-ring cursor-pointer"
           >
-            <RotateCw className="size-3.5" strokeWidth={1.75} />
+            <RotateCw className={`size-3.5 ${rescanning ? "animate-spin" : ""}`} strokeWidth={1.75} />
           </button>
         </div>
+
+        {scanMeta ? (
+          <p className="text-[11px] text-[var(--text-faint)]">
+            Scanned {new Date(scanMeta.scannedAt).toLocaleTimeString()} · {scanMeta.sourcesChecked} sources · {scanMeta.appCount} apps
+          </p>
+        ) : null}
 
         <div className="space-y-2">
           {loading ? (
@@ -177,9 +185,27 @@ export const AppTopologyDrawer: React.FC = () => {
                           </>
                         )}
                       </div>
+                      <div className="mt-1 text-[11px] leading-snug text-[var(--text-muted)]">
+                        <span className="font-medium text-[var(--text-secondary)]">{app.classification}</span>
+                        {app.toolCount > 0 ? ` · ${app.toolCount} tools` : ""} — {app.reason}
+                        {app.suggestedAction ? (
+                          <span className="block text-[var(--text-faint)]">{app.suggestedAction}</span>
+                        ) : null}
+                      </div>
                     </div>
 
                     <div className="shrink-0 text-right">
+                      {!app.trusted && app.binaryPath ? (
+                        <button
+                          type="button"
+                          onClick={() => handleTrust(app.appId)}
+                          disabled={launchingAppId === app.appId}
+                          title="Approve this binary (trust on first use)"
+                          className="mb-1 rounded-[6px] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-1 text-[12px] font-medium text-[var(--text)] transition-colors duration-150 hover:border-[var(--primary-text)] hover:text-[var(--primary-text)] disabled:opacity-40 focus-ring cursor-pointer"
+                        >
+                          Approve
+                        </button>
+                      ) : null}
                       {app.latencyMs !== null ? (
                         <span className="font-mono text-[12px] tabular-nums text-[var(--text-muted)]">
                           {app.latencyMs.toFixed(1)}ms

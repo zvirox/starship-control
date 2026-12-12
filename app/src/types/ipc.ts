@@ -328,7 +328,18 @@ export interface AppTopologyEntry {
   binaryPath: string;
   latencyMs: number | null;
   capabilities: Record<string, boolean>;
+  classification: AppClassification;
+  reason: string;
+  suggestedAction: string | null;
+  toolCount: number;
+  trusted: boolean;
 }
+
+export type AppClassification =
+  | "mcp_ready"
+  | "bridge_incompatible"
+  | "binary_only"
+  | "not_installed";
 
 export interface ListAppsResponse {
   apps: AppTopologyEntry[];
@@ -348,6 +359,37 @@ export interface TopologyAppStateEvent {
   appId: string;
   mode: AppConnectionMode;
   socketPath?: string | null;
+}
+
+export interface TopologyChangedEvent {
+  scannedAt: string;
+  sourcesChecked: number;
+  appCount: number;
+}
+
+export interface StepStateEvent {
+  missionId: number;
+  stepId: number;
+  event: string;
+  state: string;
+}
+
+export interface MissionProgressEvent {
+  missionId: number;
+  event?: string;
+  state?: string;
+  [key: string]: unknown;
+}
+
+export interface MissionFallbackEvent {
+  fromRung: string;
+  toRung: string;
+  reason: string;
+  failureClass: string;
+  targetTool?: string | null;
+  targetTransport?: string | null;
+  requiresReapproval: boolean;
+  isTerminal: boolean;
 }
 
 /**
@@ -404,6 +446,8 @@ export interface PlanActiveResponse {
     | "rejected"
     | "failed";
   steps: PlanStepDetail[];
+  mode: "model" | "template" | "manual";
+  modelUsable: boolean;
 }
 
 export interface PlanGetActivePayload {
@@ -413,6 +457,7 @@ export interface PlanGetActivePayload {
 export interface GeneratePlanPayload {
   missionId: number;
   userGoal: string;
+  mode?: "model" | "template";
 }
 
 export interface CreatePlanPayload {
@@ -860,3 +905,22 @@ export interface HealthStateChangedEvent {
 
 
 
+
+export type CheckStatus = "pass" | "fail" | "skipped";
+
+export interface DiagnosticCheck {
+  id: string;
+  name: string;
+  status: CheckStatus;
+  reason: string;
+  fixHint: string | null;
+}
+
+export interface EngineLogEntry {
+  seq: number;
+  tsMs: number;
+  source: string;
+  kind: string;
+  message: string;
+  detail: string | null;
+}

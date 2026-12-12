@@ -1,0 +1,25 @@
+=== TASK 17.42 — PLANNER USES THE MODEL ===
+Date: 2026-12-12
+
+CHANGES
+- `cmd_plan_generate` resolves the mission's selected model into a real
+  inference engine (`resolve_plan_engine`) and calls the validated LLM
+  planner (`generate_plan_via_model`, GBNF-constrained, repair loop) with
+  the live curated tool catalog (`live_tool_schemas`).
+- Templates are used only when the user selects Template mode or no model
+  is usable / the model planner fails (logged), and the response reports
+  `mode`/`modelUsable` truthfully.
+- Provenance is persisted (migration 0012 `planner_mode`/`model_usable`) so
+  `cmd_plan_get_active` reloads report the real producer instead of a
+  hard-coded `"manual"`/`true`.
+- The `contains("disk")` keyword branches are gone; template sheets are
+  built from the live catalog (`build_template_sheet` over `live_catalog`).
+
+VERIFICATION
+  $ cargo test -p starship-db test_plan_provenance_survives_a_reload
+    test_plan_provenance_survives_a_reload ... ok
+    (model plan reloads as model/true; legacy rows reload as template/false)
+  $ cargo test --workspace
+    255 passed / 0 failed / 1 ignored
+
+RESULT: PASS

@@ -2,6 +2,8 @@ import React, { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Check, Key, Shield, Cloud, AlertCircle } from "lucide-react";
 import { LinearButton, LinearDialog } from "../linear";
+import { DiagnosticsView } from "./DiagnosticsView";
+import { EngineConsoleView } from "./EngineConsoleView";
 import type {
   ProviderConfigPayload,
   ProviderInfo,
@@ -28,6 +30,7 @@ export const ModelSettingsModal: React.FC<ModelSettingsModalProps> = ({ isOpen, 
   const [testing, setTesting] = useState(false);
   const [manualModelId, setManualModelId] = useState("");
   const [manualResult, setManualResult] = useState<ModelIdTestResponse | null>(null);
+  const [view, setView] = useState<"providers" | "diagnostics" | "engine">("providers");
 
   useEffect(() => {
     if (!isOpen) return;
@@ -185,6 +188,25 @@ export const ModelSettingsModal: React.FC<ModelSettingsModalProps> = ({ isOpen, 
       }
     >
       <div className="space-y-4">
+        <div className="grid grid-cols-3 gap-1 rounded-[6px] border border-[var(--border)] bg-[var(--bg-surface-2)] p-1">
+          {(["providers", "diagnostics", "engine"] as const).map((v) => (
+            <button
+              key={v}
+              type="button"
+              onClick={() => setView(v)}
+              className={`rounded-[4px] py-1.5 text-[12px] transition-colors duration-150 focus-ring cursor-pointer ${
+                view === v
+                  ? "border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text)] font-medium"
+                  : "border border-transparent text-[var(--text-muted)] hover:text-[var(--text)]"
+              }`}
+            >
+              {v === "providers" ? "Providers" : v === "diagnostics" ? "Diagnostics" : "Engine"}
+            </button>
+          ))}
+        </div>
+
+        {view === "providers" ? (
+          <>
         <div className="grid grid-cols-4 gap-1 rounded-[6px] border border-[var(--border)] bg-[var(--bg-surface-2)] p-1">
           {[
             { id: "anthropic", label: "Anthropic" },
@@ -332,6 +354,12 @@ export const ModelSettingsModal: React.FC<ModelSettingsModalProps> = ({ isOpen, 
             <AlertCircle className="size-4 shrink-0" strokeWidth={1.75} />
             <span>{statusMsg}</span>
           </div>
+        )}
+          </>
+        ) : view === "diagnostics" ? (
+          <DiagnosticsView />
+        ) : (
+          <EngineConsoleView />
         )}
       </div>
     </LinearDialog>

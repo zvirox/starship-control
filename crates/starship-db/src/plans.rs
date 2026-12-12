@@ -19,6 +19,10 @@ pub struct PlanRecord {
     pub approved_at: Option<String>,
     pub created_at: String,
     pub updated_at: String,
+    /// Which planner produced this plan: `"model"` or `"template"` (17.42).
+    pub planner_mode: String,
+    /// Whether a usable model produced it (false → template fallback).
+    pub model_usable: bool,
 }
 
 /// Database row record from the `plan_steps` table (DATABASE.md §3.4).
@@ -43,12 +47,18 @@ pub struct PlanStepRecord {
 
 impl Database {
     /// Atomically persists a new plan and all its discrete steps.
+    ///
+    /// `planner_mode` / `model_usable` record how the plan was produced
+    /// (`"model"`/`true` only when a real planner run generated it, else
+    /// `"template"`/`false`) so the UI never claims a model it did not use.
     pub fn create_plan(
         &self,
         mission_id: i64,
         title: &str,
         summary: &str,
         tasksheet: &TaskSheet,
+        planner_mode: &str,
+        model_usable: bool,
     ) -> Result<PlanRecord, CoreError> {
         let tasksheet_json = tasksheet.to_json()?;
         let initial_status = if tasksheet.requires_approval() {
@@ -61,8 +71,10 @@ impl Database {
             let tx = conn.transaction()?;
 
             tx.execute(
-                "INSERT INTO plans (mission_id, version, title, summary, raw_tasksheet_json, status)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                "INSERT INTO plans (
+                    mission_id, version, title, summary, raw_tasksheet_json, status,
+                    planner_mode, model_usable
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 params![
                     mission_id,
                     i64::from(tasksheet.version),
@@ -70,6 +82,8 @@ impl Database {
                     summary,
                     tasksheet_json,
                     initial_status,
+                    planner_mode,
+                    i64::from(model_usable),
                 ],
             )?;
 
@@ -104,7 +118,8 @@ impl Database {
 
             let mut stmt = tx.prepare(
                 "SELECT id, mission_id, version, title, summary, raw_tasksheet_json,
-                        status, approved_by, approved_at, created_at, updated_at
+                        status, approved_by, approved_at, created_at, updated_at,
+                        planner_mode, model_usable
                  FROM plans WHERE id = ?1",
             )?;
 
@@ -121,6 +136,8 @@ impl Database {
                     approved_at: row.get(8)?,
                     created_at: row.get(9)?,
                     updated_at: row.get(10)?,
+                    planner_mode: row.get(11)?,
+                    model_usable: row.get(12)?,
                 })
             })?;
 
@@ -138,7 +155,8 @@ impl Database {
         self.with_conn(|conn| {
             let mut plan_stmt = conn.prepare(
                 "SELECT id, mission_id, version, title, summary, raw_tasksheet_json,
-                        status, approved_by, approved_at, created_at, updated_at
+                        status, approved_by, approved_at, created_at, updated_at,
+                        planner_mode, model_usable
                  FROM plans
                  WHERE mission_id = ?1
                  ORDER BY id DESC LIMIT 1",
@@ -158,6 +176,8 @@ impl Database {
                         approved_at: row.get(8)?,
                         created_at: row.get(9)?,
                         updated_at: row.get(10)?,
+                        planner_mode: row.get(11)?,
+                        model_usable: row.get(12)?,
                     })
                 })
                 .optional()?;
@@ -263,8 +283,14 @@ impl Database {
                  SET execution_status = ?1,
                      result_json = ?2,
                      error_message = ?3,
-                     finished_at = CASE WHEN ?1 IN ('success', 'failed', 'skipped') THEN strftime('%Y-%m-%dT%H:%M:%SZ', 'now') ELSE finished_at END,
-                     started_at = CASE WHEN ?1 = 'running' AND started_at IS NULL THEN strftime('%Y-%m-%dT%H:%M:%SZ', 'now') ELSE started_at END
+                     finished_at = CASE
+                        WHEN ?1 IN ('success', 'failed', 'skipped') THEN strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+                        WHEN ?1 = 'pending' THEN NULL
+                        ELSE finished_at END,
+                     started_at = CASE
+                        WHEN ?1 = 'running' AND started_at IS NULL THEN strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+                        WHEN ?1 = 'pending' THEN NULL
+                        ELSE started_at END
                  WHERE id = ?4",
                 params![execution_status, result_json, error_message, step_id],
             )?;
@@ -346,7 +372,14 @@ mod tests {
         );
 
         let plan = db
-            .create_plan(mission_id, &sheet.title, &sheet.summary, &sheet)
+            .create_plan(
+                mission_id,
+                &sheet.title,
+                &sheet.summary,
+                &sheet,
+                "template",
+                false,
+            )
             .expect("create plan");
 
         assert_eq!(plan.mission_id, mission_id);
@@ -398,5 +431,67 @@ mod tests {
             Some("usr_sig_test123456789")
         );
         assert_eq!(logs[0].status, "success");
+    }
+
+    #[test]
+    fn test_plan_provenance_survives_a_reload() {
+        let db = Database::open_in_memory().expect("in-memory db");
+        let mission_id = db
+            .with_conn(|conn| {
+                conn.execute(
+                    "INSERT INTO missions (uuid, title, user_goal, active_model_id, provider_type)
+                     VALUES ('prov-uuid', 'Provenance Mission', 'Do a thing', 'qwen2.5-coder-7b-q4', 'local_gguf')",
+                    [],
+                )?;
+                Ok(conn.last_insert_rowid())
+            })
+            .expect("insert mission");
+
+        let sheet = TaskSheet::new(
+            "Goal",
+            "Title",
+            "Summary",
+            vec![TaskSheetStep {
+                step_index: 0,
+                app_id: "eep".to_string(),
+                tool_name: "eep.timeline.cut_interval".to_string(),
+                arguments: json!({}),
+                risk_tier: 1,
+                diff_summary: "cut".to_string(),
+                depends_on: vec![],
+            }],
+        );
+
+        // A real planner run: the plan must say so.
+        let created = db
+            .create_plan(mission_id, "Title", "Summary", &sheet, "model", true)
+            .expect("create model plan");
+        assert_eq!(created.planner_mode, "model");
+        assert!(created.model_usable);
+
+        // A reload (cmd_plan_get_active path) must report the same truth.
+        let (reloaded, _steps) = db
+            .get_active_plan(mission_id)
+            .expect("reload plan")
+            .expect("plan exists");
+        assert_eq!(reloaded.planner_mode, "model");
+        assert!(reloaded.model_usable);
+
+        // Legacy plans (created before 0012) must NOT claim a model produced them.
+        db.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO plans (mission_id, title, summary, raw_tasksheet_json, status)
+                 VALUES (?1, 'legacy', 'legacy', '{}', 'executing')",
+                params![mission_id],
+            )?;
+            Ok(())
+        })
+        .expect("insert legacy plan");
+        let (legacy, _) = db
+            .get_active_plan(mission_id)
+            .expect("reload legacy")
+            .expect("legacy exists");
+        assert_eq!(legacy.planner_mode, "template");
+        assert!(!legacy.model_usable);
     }
 }

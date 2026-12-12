@@ -27,6 +27,7 @@ import type {
 } from "../../types/ipc";
 
 export interface TimelineStepItem {
+  stepId: number;
   stepIndex: number;
   appId: string;
   toolName: string;
@@ -68,11 +69,35 @@ export const MissionTimelineView: React.FC<MissionTimelineViewProps> = ({
   const [selectedEventId, setSelectedEventId] = useState<number | null>(null);
   const [isLogDrawerOpen, setIsLogDrawerOpen] = useState<boolean>(false);
 
-  // Aggregated progress telemetry
-  const [missionProgress, setMissionProgress] = useState<number>(0.65);
-  const [elapsedSecs, setElapsedSecs] = useState<number>(48);
-  const [etaText, setEtaText] = useState<string>("~15s – 35s");
+  // Aggregated progress telemetry. Starts empty: values only come from the
+  // backend push events, never from a hard-coded demo state.
+  const [missionProgress, setMissionProgress] = useState<number>(0);
+  const [elapsedSecs, setElapsedSecs] = useState<number>(0);
+  const [etaText, setEtaText] = useState<string>("—");
   const [isStalled, setIsStalled] = useState<boolean>(false);
+  const [missionState, setMissionState] = useState<string>("idle");
+
+  // Run/pause/abort control (task 17.43)
+  const [runState, setRunState] = useState<"idle" | "running" | "paused" | "done">("idle");
+  const [busy, setBusy] = useState<boolean>(false);
+  // Live step overrides keyed by plan step id, populated from push events.
+  const [stepOverrides, setStepOverrides] = useState<
+    Record<number, Partial<TimelineStepItem>>
+  >({});
+
+  // Reset per-mission state when the selected mission changes.
+  useEffect(() => {
+    setEvents([]);
+    setCursor(0);
+    setSelectedEventId(null);
+    setMissionProgress(0);
+    setElapsedSecs(0);
+    setEtaText("—");
+    setIsStalled(false);
+    setRunState("idle");
+    setMissionState("idle");
+    setStepOverrides({});
+  }, [missionId]);
 
   // Polling / fetching timeline events from Rust backend
   const fetchTimeline = useCallback(async () => {
@@ -102,34 +127,75 @@ export const MissionTimelineView: React.FC<MissionTimelineViewProps> = ({
     return () => clearInterval(interval);
   }, [fetchTimeline]);
 
-  // Real-time event listeners for push notifications
+  // Real-time event listeners for push notifications.
   useEffect(() => {
     let unlistenProgress: (() => void) | undefined;
     let unlistenStep: (() => void) | undefined;
+    let unlistenMission: (() => void) | undefined;
 
     async function subscribe() {
       unlistenProgress = await listen<MissionProgressPayload>(
         "evt://mission/progress",
         (event) => {
-          if (event.payload.missionId === missionId) {
-            setMissionProgress(event.payload.missionProgress);
-            setIsStalled(event.payload.isStalled);
-            if (event.payload.etaRange) {
-              const { p50Ms, p90Ms, isApproximate } = event.payload.etaRange;
-              const p50 = Math.round(p50Ms / 1000);
-              const p90 = Math.round(p90Ms / 1000);
-              setEtaText(`${isApproximate ? "~" : ""}${p50}s – ${p90}s`);
-            }
+          if (event.payload.missionId !== missionId) return;
+          setMissionProgress(event.payload.missionProgress);
+          setIsStalled(event.payload.isStalled);
+          setElapsedSecs(Math.floor(event.payload.elapsedMs / 1000));
+          if (event.payload.etaRange) {
+            const { p50Ms, p90Ms, isApproximate } = event.payload.etaRange;
+            const p50 = Math.round(p50Ms / 1000);
+            const p90 = Math.round(p90Ms / 1000);
+            setEtaText(`${isApproximate ? "~" : ""}${p50}s – ${p90}s`);
+          } else {
+            setEtaText("—");
           }
         }
       );
 
+      // Step transitions arrive with the UI-contract payload, so the timeline
+      // can update immediately instead of waiting for the next poll.
       unlistenStep = await listen<StepStatePayload>(
         "evt://step/state",
         (event) => {
-          if (event.payload.missionId === missionId) {
-            // Trigger incremental fetch
-            fetchTimeline();
+          if (event.payload.missionId !== missionId) return;
+          const { stepId, state, error, attempt } = event.payload;
+          setStepOverrides((prev) => ({
+            ...prev,
+            [stepId]: {
+              state,
+              progress: state === "success" ? 1.0 : undefined,
+              retryCount: attempt,
+              message:
+                state === "running"
+                  ? "Executing"
+                  : state === "queued"
+                  ? "Waiting for resources"
+                  : state === "paused_approval"
+                  ? "Waiting for approval"
+                  : error ?? undefined,
+            },
+          }));
+          fetchTimeline();
+        }
+      );
+
+      // Mission lifecycle transitions use a dedicated event so they can never
+      // be mistaken for a progress snapshot.
+      unlistenMission = await listen<{ missionId: number; state: string }>(
+        "evt://mission/state",
+        (event) => {
+          if (event.payload.missionId !== missionId) return;
+          const state = event.payload.state;
+          setMissionState(state);
+          if (state === "running" || state === "ready") {
+            setRunState("running");
+          } else if (state === "paused") {
+            setRunState("paused");
+          } else if (
+            ["succeeded", "failed", "aborted", "partially_succeeded"].includes(state)
+          ) {
+            setRunState("done");
+            if (state === "succeeded") setMissionProgress(1.0);
           }
         }
       );
@@ -139,34 +205,46 @@ export const MissionTimelineView: React.FC<MissionTimelineViewProps> = ({
     return () => {
       unlistenProgress?.();
       unlistenStep?.();
+      unlistenMission?.();
     };
   }, [missionId, fetchTimeline]);
 
-  // Elapsed time ticker
+  // Elapsed timer runs only while a mission is actually running.
   useEffect(() => {
+    if (runState !== "running") return;
     const timer = setInterval(() => {
       setElapsedSecs((prev) => prev + 1);
     }, 1000);
     return () => clearInterval(timer);
-  }, []);
+  }, [runState]);
 
-  // Steps come only from the active plan loaded via IPC (no sample DAG).
+  // Steps come only from the active plan loaded via IPC (no sample DAG), with
+  // live push-event overrides applied on top.
   const steps: TimelineStepItem[] = useMemo(() => {
     if (!activePlan || activePlan.steps.length === 0) {
       return [];
     }
 
-    return activePlan.steps.map((s, idx) => ({
-      stepIndex: idx,
-      appId: s.appId,
-      toolName: s.toolName,
-      description: s.diffSummary || s.toolName,
-      riskTier: s.riskTier as 1 | 2 | 3,
-      state: s.executionStatus as TimelineStepItem["state"],
-      progress: s.executionStatus === "success" ? 1.0 : 0.0,
-      message: s.executionStatus === "running" ? "Executing" : undefined,
-    }));
-  }, [activePlan]);
+    return activePlan.steps.map((s, idx) => {
+      const base: TimelineStepItem = {
+        stepId: s.stepId,
+        stepIndex: idx,
+        appId: s.appId,
+        toolName: s.toolName,
+        description: s.diffSummary || s.toolName,
+        riskTier: s.riskTier as 1 | 2 | 3,
+        state: s.executionStatus as TimelineStepItem["state"],
+        progress: s.executionStatus === "success" ? 1.0 : 0.0,
+        message: s.executionStatus === "running" ? "Executing" : undefined,
+      };
+      return { ...base, ...stepOverrides[s.stepId] };
+    });
+  }, [activePlan, stepOverrides]);
+
+  const failedSteps = useMemo(
+    () => steps.filter((s) => s.state === "failed"),
+    [steps]
+  );
 
   // Format mm:ss
   const formatTime = (secs: number) => {
@@ -180,6 +258,79 @@ export const MissionTimelineView: React.FC<MissionTimelineViewProps> = ({
     setIsLogDrawerOpen(true);
     if (eventId) {
       setSelectedEventId(eventId);
+    }
+  };
+
+  const handleRun = async () => {
+    setBusy(true);
+    try {
+      await invoke("cmd_mission_run", { missionId });
+      setRunState("running");
+      fetchTimeline();
+    } catch (err) {
+      console.warn("Run failed:", err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handlePause = async () => {
+    setBusy(true);
+    try {
+      await invoke("cmd_mission_pause", { missionId });
+      setRunState("paused");
+    } catch (err) {
+      console.warn("Pause failed:", err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleResume = async () => {
+    setBusy(true);
+    try {
+      await invoke("cmd_mission_resume", { missionId });
+      setRunState("running");
+    } catch (err) {
+      console.warn("Resume failed:", err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAbort = async () => {
+    setBusy(true);
+    try {
+      await invoke("cmd_mission_abort", { missionId });
+      setRunState("done");
+    } catch (err) {
+      console.warn("Abort failed:", err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // Clears the plan step back to pending and resumes the mission, so the step is
+  // genuinely re-scheduled by the runner (task 17.43 recovery flow).
+  const handleRestartStep = async (stepId: number) => {
+    setBusy(true);
+    try {
+      await invoke("cmd_mission_restart_step", { missionId, stepId });
+      setStepOverrides((prev) => ({
+        ...prev,
+        [stepId]: {
+          state: "pending",
+          progress: 0,
+          message: undefined,
+          retryCount: 0,
+        },
+      }));
+      setRunState("running");
+      fetchTimeline();
+    } catch (err) {
+      console.warn("Restart step failed:", err);
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -205,6 +356,13 @@ export const MissionTimelineView: React.FC<MissionTimelineViewProps> = ({
               <span className="flex items-center gap-1.5 px-2 py-1 rounded-[4px] bg-[var(--tint-amber)] border border-[var(--accent-amber)] text-[var(--accent-amber)] text-[12px] font-medium">
                 <AlertTriangle className="size-3.5" />
                 <span>Stalled (no heartbeat)</span>
+              </span>
+            )}
+
+            {missionState !== "idle" && (
+              <span className="flex items-center gap-1.5 px-2 py-1 rounded-[4px] bg-[var(--bg-surface-2)] border border-[var(--border)] text-[12px] text-[var(--text-muted)] font-mono capitalize">
+                <Activity className="size-3.5" />
+                <span>{missionState.replace(/_/g, " ")}</span>
               </span>
             )}
 
@@ -234,7 +392,117 @@ export const MissionTimelineView: React.FC<MissionTimelineViewProps> = ({
             />
           </div>
         </div>
+
+        <div className="mt-3 flex items-center gap-2">
+          {(runState === "idle" || runState === "done") && (
+            <button
+              type="button"
+              onClick={handleRun}
+              disabled={busy || !activePlan || activePlan.steps.length === 0}
+              className="rounded-[6px] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-[12px] font-medium text-[var(--text)] transition-colors hover:border-[var(--primary-text)] hover:text-[var(--primary-text)] disabled:opacity-40 focus-ring cursor-pointer"
+            >
+              Run
+            </button>
+          )}
+          {runState === "running" && (
+            <button
+              type="button"
+              onClick={handlePause}
+              disabled={busy}
+              className="rounded-[6px] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-[12px] font-medium text-[var(--text)] transition-colors hover:border-[var(--primary-text)] hover:text-[var(--primary-text)] disabled:opacity-40 focus-ring cursor-pointer"
+            >
+              Pause
+            </button>
+          )}
+          {runState === "paused" && (
+            <button
+              type="button"
+              onClick={handleResume}
+              disabled={busy}
+              className="rounded-[6px] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-[12px] font-medium text-[var(--text)] transition-colors hover:border-[var(--primary-text)] hover:text-[var(--primary-text)] disabled:opacity-40 focus-ring cursor-pointer"
+            >
+              Resume
+            </button>
+          )}
+          {(runState === "running" || runState === "paused") && (
+            <button
+              type="button"
+              onClick={handleAbort}
+              disabled={busy}
+              className="rounded-[6px] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-[12px] font-medium text-[var(--red)] transition-colors hover:border-[var(--red)] disabled:opacity-40 focus-ring cursor-pointer"
+            >
+              Abort
+            </button>
+          )}
+          <span className="text-[12px] text-[var(--text-muted)]">
+            {runState === "running"
+              ? "Running"
+              : runState === "paused"
+              ? "Paused"
+              : runState === "done"
+              ? "Finished"
+              : "Ready"}
+          </span>
+        </div>
       </LinearCard>
+
+      {runState === "paused" && (
+        <LinearCard level={1} className="p-4 border-[var(--accent-amber)] bg-[var(--tint-amber)]">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2 text-[13px] text-[var(--text)]">
+              <AlertTriangle className="size-4 text-[var(--accent-amber)]" />
+              <span>Mission paused. Resume to continue or abort to stop.</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleResume}
+                disabled={busy}
+                className="rounded-[6px] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-[12px] font-medium text-[var(--text)] hover:border-[var(--primary-text)] hover:text-[var(--primary-text)] disabled:opacity-40 focus-ring cursor-pointer"
+              >
+                Resume
+              </button>
+              <button
+                type="button"
+                onClick={handleAbort}
+                disabled={busy}
+                className="rounded-[6px] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-[12px] font-medium text-[var(--red)] hover:border-[var(--red)] disabled:opacity-40 focus-ring cursor-pointer"
+              >
+                Abort
+              </button>
+            </div>
+          </div>
+        </LinearCard>
+      )}
+
+      {failedSteps.length > 0 && (
+        <LinearCard level={1} className="p-4 border-[var(--accent-red)] bg-[var(--tint-red)]">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2 text-[13px] text-[var(--text)]">
+              <XCircle className="size-4 text-[var(--accent-red)]" />
+              <span>
+                {failedSteps.length === 1
+                  ? "One step failed. Restart it to resume from that point."
+                  : `${failedSteps.length} steps failed. Restart them to resume the mission.`}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {failedSteps.map((step) => (
+                <button
+                  key={step.stepId}
+                  type="button"
+                  onClick={() => handleRestartStep(step.stepId)}
+                  disabled={busy}
+                  className="flex items-center gap-1.5 rounded-[6px] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-[12px] font-medium text-[var(--text)] transition-colors hover:border-[var(--primary-text)] hover:text-[var(--primary-text)] disabled:opacity-40 focus-ring cursor-pointer"
+                >
+                  <RotateCcw className="size-3.5" />
+                  <span>Restart {step.toolName}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        </LinearCard>
+      )}
 
       <div className="space-y-2">
         <div className="flex items-center justify-between px-1">
