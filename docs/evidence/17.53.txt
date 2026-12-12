@@ -1,0 +1,23 @@
+=== TASK 17.53 — FIRST-RUN CHECKLIST ===
+Date: 2026-12-12
+
+CHANGES
+- New `FirstRunChecklist` on the default Cockpit overview, shown until
+  every step is measured complete or the user dismisses it (persisted in
+  localStorage, same pattern as themeStore):
+  1. Model/key — complete only with a usable selected model (local models
+     must be `download_status='ready'`) or an enabled provider key.
+  2. Discover apps — complete only when the topology scan found ≥1 app
+     (classification != not_installed); detail shows found/ready counts.
+  3. Diagnostics — complete only after `cmd_diagnostics_run_all` actually
+     resolves (DiagnosticsView dispatches `starship:diagnostics-ran`).
+- Actions navigate for real: Models tab, Settings (providers view),
+  Connected Apps, and Settings → Diagnostics (`initialView` prop on
+  ModelSettingsModal). Other settings entry points reset to providers.
+
+VERIFICATION
+  $ npm run typecheck / lint                                     PASS
+  $ npm run check:linear                                         PASS
+  $ cargo test --workspace                                       256 passed / 0 failed / 1 ignored
+
+RESULT: PASS (wiring + type gates); live first-run screenshot is a Manual Test item.

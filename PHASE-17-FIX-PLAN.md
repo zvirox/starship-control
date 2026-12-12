@@ -165,7 +165,7 @@
   * Also expose as CLI `starship-control --self-test --json`, and **Export report**.
 - [x] **17.51 Engine Console.** A live panel (and `--engine-log`) listing real events with timestamps: IPC commands, router path chosen (`socket` / `stdio` / `unavailable`), tool call args (secrets redacted) and results, token stream stats, provider requests (URL host and status only), governor decisions. Each event labeled with its true source; a global **DEMO** banner appears if the demo feature is on.
 - [x] **17.52 Status bar truth.** The header shows real state: selected model and provider (with a ✓/✗ from the last test), number of apps `mcp_ready`, and health state. No static labels.
-- [ ] **17.53 First-run checklist.** On first launch show actionable setup: choose or download a model or add an API key → discover apps → run Diagnostics.
+- [x] **17.53 First-run checklist.** On first launch show actionable setup: choose or download a model or add an API key → discover apps → run Diagnostics.
 
 ---
 

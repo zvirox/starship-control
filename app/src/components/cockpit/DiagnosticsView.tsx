@@ -15,6 +15,8 @@ export const DiagnosticsView: React.FC = () => {
       const results = await invoke<DiagnosticCheck[]>("cmd_diagnostics_run_all");
       setChecks(results);
       setRanAt(new Date().toLocaleTimeString());
+      // Let the first-run checklist (17.53) mark this step from a real run.
+      window.dispatchEvent(new CustomEvent("starship:diagnostics-ran"));
     } catch (err) {
       console.warn("Diagnostics failed:", err);
     } finally {

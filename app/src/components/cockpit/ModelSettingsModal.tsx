@@ -14,9 +14,11 @@ import type {
 export interface ModelSettingsModalProps {
   isOpen: boolean;
   onClose: () => void;
+  /** Section to open when the dialog appears (e.g. first-run checklist). */
+  initialView?: "providers" | "diagnostics" | "engine";
 }
 
-export const ModelSettingsModal: React.FC<ModelSettingsModalProps> = ({ isOpen, onClose }) => {
+export const ModelSettingsModal: React.FC<ModelSettingsModalProps> = ({ isOpen, onClose, initialView }) => {
   const [provider, setProvider] = useState<"anthropic" | "openai" | "gemini" | "openrouter">("anthropic");
   const [apiKey, setApiKey] = useState("");
   const [httpReferer, setHttpReferer] = useState("");
@@ -34,6 +36,7 @@ export const ModelSettingsModal: React.FC<ModelSettingsModalProps> = ({ isOpen, 
 
   useEffect(() => {
     if (!isOpen) return;
+    if (initialView) setView(initialView);
     invoke<ProviderInfo[]>("cmd_provider_list")
       .then(setProviders)
       .catch((e: unknown) => console.warn("Provider list failed:", e));

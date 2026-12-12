@@ -43,6 +43,11 @@ import {
   HeaderStatus,
   headerStatusFor,
 } from "../../components/cockpit/HeaderStatus";
+import {
+  FirstRunChecklist,
+  firstRunComplete,
+  type FirstRunFacts,
+} from "../../components/cockpit/FirstRunChecklist";
 import { MissionHistoryView } from "../../components/cockpit/MissionHistoryView";
 import { SystemsDashboardView } from "../../components/cockpit/SystemsDashboardView";
 import type {
@@ -111,6 +116,19 @@ export const CockpitView: React.FC = () => {
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
   const [appsReady, setAppsReady] = useState<number | null>(null);
   const [healthState, setHealthState] = useState<HealthState | null>(null);
+  // First-run checklist (17.53) facts + dismissal (persisted like theme).
+  const [appsFound, setAppsFound] = useState<number | null>(null);
+  const [diagnosticsRan, setDiagnosticsRan] = useState(false);
+  const [checklistDismissed, setChecklistDismissed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("starship.firstRun.dismissed") === "1";
+    } catch {
+      return false;
+    }
+  });
+  const [settingsInitialView, setSettingsInitialView] = useState<
+    "providers" | "diagnostics" | "engine"
+  >("providers");
 
   const handleSelectModel = useCallback(
     async (model: ModelRecord) => {
@@ -205,6 +223,10 @@ export const CockpitView: React.FC = () => {
           setAppsReady(
             res.apps.filter((a) => a.classification === "mcp_ready").length,
           );
+          setAppsFound(
+            res.apps.filter((a) => a.classification !== "not_installed")
+              .length,
+          );
         }
       } catch (err) {
         console.warn("cmd_topology_list_apps failed:", err);
@@ -245,6 +267,24 @@ export const CockpitView: React.FC = () => {
       unlistens.forEach((fn) => fn());
     };
   }, []);
+
+  // Diagnostics completion signal from DiagnosticsView (17.53).
+  useEffect(() => {
+    const onRan = () => setDiagnosticsRan(true);
+    window.addEventListener("starship:diagnostics-ran", onRan);
+    return () => window.removeEventListener("starship:diagnostics-ran", onRan);
+  }, []);
+
+  const firstRunFacts: FirstRunFacts = {
+    hasUsableModel:
+      activeModel !== null &&
+      (activeModel.provider_type !== "local_gguf" ||
+        activeModel.download_status === "ready"),
+    hasProviderKey: providers.some((p) => p.hasKey && p.isEnabled),
+    appsFound,
+    appsReady,
+    diagnosticsRan,
+  };
 
   const loadMissions = useCallback(async () => {
     try {
@@ -537,7 +577,10 @@ export const CockpitView: React.FC = () => {
                     activeModel={activeModel}
                     onSelect={handleSelectModel}
                     onRefresh={handleRefreshModels}
-                    onOpenSettings={() => setIsSettingsOpen(true)}
+                    onOpenSettings={() => {
+                      setSettingsInitialView("providers");
+                      setIsSettingsOpen(true);
+                    }}
                     onToggleFavorite={handleToggleFavorite}
                   />
                 </div>
@@ -545,7 +588,10 @@ export const CockpitView: React.FC = () => {
                 <LinearButton
                   variant="secondary"
                   size="sm"
-                  onClick={() => setIsSettingsOpen(true)}
+                  onClick={() => {
+                    setSettingsInitialView("providers");
+                    setIsSettingsOpen(true);
+                  }}
                   aria-label="Model settings and API keys"
                   title="Model settings and API keys"
                 >
@@ -563,6 +609,34 @@ export const CockpitView: React.FC = () => {
               </div>
             }
           />
+
+          {/* First-run checklist (17.53): shown on the default overview
+              until every step is measured complete or dismissed. */}
+          {navTab === "overview" &&
+            !checklistDismissed &&
+            !firstRunComplete(firstRunFacts) && (
+              <FirstRunChecklist
+                facts={firstRunFacts}
+                onOpenModels={() => setNavTab("models")}
+                onOpenSettings={() => {
+                  setSettingsInitialView("providers");
+                  setIsSettingsOpen(true);
+                }}
+                onOpenApps={() => setNavTab("apps")}
+                onOpenDiagnostics={() => {
+                  setSettingsInitialView("diagnostics");
+                  setIsSettingsOpen(true);
+                }}
+                onDismiss={() => {
+                  setChecklistDismissed(true);
+                  try {
+                    localStorage.setItem("starship.firstRun.dismissed", "1");
+                  } catch {
+                    // Persistence is best-effort; dismissal still applies now.
+                  }
+                }}
+              />
+            )}
 
           {/* Active Workspace Canvas */}
           {navTab === "overview" ? (
@@ -832,6 +906,7 @@ export const CockpitView: React.FC = () => {
       <ModelSettingsModal
         isOpen={isSettingsOpen}
         onClose={() => setIsSettingsOpen(false)}
+        initialView={settingsInitialView}
       />
     </div>
   );
