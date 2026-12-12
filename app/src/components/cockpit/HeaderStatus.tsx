@@ -38,7 +38,7 @@ export function headerStatusFor(
   if (!model) {
     return {
       modelName: null,
-      providerLabel: "No model selected",
+      providerLabel: null,
       testMark: "—",
       testTitle: "No model selected",
       appsReady,

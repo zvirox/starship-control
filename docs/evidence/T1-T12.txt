@@ -1,0 +1,69 @@
+=== MANUAL TEST CHECKLIST T1–T12 — PARTIAL RUN ===
+Date: 2026-12-12 · Build: debug binary from main @149458a (+header dup fix)
+Profile: FRESH temp profile (XDG_DATA_HOME/HOME under /tmp/opencode/t17);
+real user profile untouched. Method: agent-desktop screenshots + xdotool
+clicks (Tauri/WebKit interior is not on AT-SPI; KDE Wayland portal dialog
+cancelled for the run — it re-prompts next launch until a hotkey is bound).
+Screenshots: docs/evidence/screenshots-t17/ (cropped to the Cockpit window).
+
+T1  Launch with no apps/models → PASS (after in-run fixes)
+  Fresh profile: first-run checklist shows model step incomplete;
+  seeded remote_only Qwen is NOT counted usable; "No inference yet"
+  honest empty states; header "No model selected".
+  DEFECTS FOUND + FIXED during this run:
+  - Composer was enabled with the remote_only seed selected
+    (T1-chat-before-fix.png) → default selection now skips
+    not-downloaded locals; composer shows "Choose a model"
+    (T1-chat-after-fix.png).
+  - Chat rail hard-coded VRAM "5.4/12 GB", CPU "12%", tokens "1,420"
+    → now measured (VRAM —, CPU live %, tokens 0, cost $0.00).
+  - "Hub throughput t/s" chart actually plotted network MB/s →
+    relabeled "Network throughput ... MB/s" (Download/Upload).
+  Apps page in a truly empty profile was not re-screenshotted with
+  zero binaries on the host (all five exist here); discovery of
+  absent apps is covered by 17.30–17.32 tests + diagnostics rows.
+
+T2  ATP rescan → PASS (backend + UI header; card caveat)
+  ATP card: Live GUI, Unix socket transport; header + checklist count
+  "1 app ready" / "5 app(s) found, 1 ready for MCP" after the
+  dead-socket→stdio fallback fix. `cargo xtask app-contract atp` PASS
+  (13 tools). Caveat: card version reads "unknown" (--version probe
+  launches ATP's GUI and is killed; version comes from manifest only).
+
+T3  EEP/SSP/ALP/NWP → PASS with reasons (diagnostics), PARTIAL on card
+  Diagnostics rows: SSP bridge_incompatible (socket refused) + fix;
+  ALP/NWP binary_only + fix; EEP binary_only. Apps page cards show
+  Headless/Stdio-pipe labels; the detailed reason+fix lives in
+  Diagnostics (T12 screenshot) and the app drawer.
+
+T4  OpenRouter key → BLOCKED (no key on this host)
+  Settings shows "No key stored · last verified never" honestly.
+  Wrong-key path unit-tested (17.22/17.26); live run needs a key.
+
+T5  Model picker + streaming reply → BLOCKED (needs T4 key or a GGUF)
+T6  OpenAI/Anthropic/Gemini → BLOCKED (no keys on this host)
+T7  Small GGUF download + chat → BLOCKED (no llama-server binary on
+    host: `which llama-server` empty; no GGUF cached). Sidecar
+    protocol tests pass (17.10 evidence).
+T8  Two related messages (context) → BLOCKED live (needs T5/T7);
+    two-turn memory test passes in 17.12 evidence.
+T9  "check my system health" via ATP → PARTIAL
+    Real ATP tool loop proven without a model: app_contract safe-call
+    (tuneup.get_health, 82–89 ms) and tuneup.scan_junk end-to-end
+    (1.75 s, real reclaimable bytes; 17.36/17.44 evidence). The
+    model-requests→approve→summarize loop needs a live model.
+T10 Kill app mid-step → recovery card → NOT RUN live
+    Runner resume-skip logic test passes (17.40 evidence); kill -9
+    UI recovery remains a manual item.
+T11 Network disconnect → NOT RUN live (host network left intact);
+    unreachable-endpoint error mapping covered by 17.16/17.22 tests.
+T12 Diagnostics → PASS (T12-diagnostics.png)
+    ATP row PASS mcp_ready with fallback reason; SSP/ALP/NWP/EEP rows
+    FAIL with real causes + fix hints; all four providers SKIP
+    "No API key configured". No fabricated PASS rows observed.
+    (Top DB/health rows scrolled off in the capture; covered by
+    17.50 unit tests.)
+
+OVERALL: T1, T2, T12 PASS; T3 PASS-with-caveat; T9 partial;
+T4–T8/T10/T11 blocked/not-run with causes above. Phase 17 DoD
+"T1–T12 pass" is therefore NOT yet claimable.

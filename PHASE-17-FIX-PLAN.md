@@ -9,7 +9,7 @@
 > **Correction to the earlier audit:** it described the local GGUF engine as real. It is not. `crates/starship-infer/src/local/runner.rs::stream_chat` returns canned, keyword-matched text, and no llama.cpp dependency exists anywhere in the workspace. Cloud clients (OpenAI-compatible, Anthropic, Gemini) are real HTTP clients.
 
 > **Implementation status (2026-12-04, uncommitted WIP).** The canned local text is gone; local GGUF now runs through the managed `llama-server` sidecar (Path A, `local/sidecar.rs`), with in-process `llama-cpp-2` left as an optional later path. Verification currently green: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` (254 passed / 0 failed / 1 ignored, 27 suites), `npm run typecheck`, `npm run lint`, `npm run check:linear`, and `cargo xtask check-no-fakes`.
-> Still open before Phase 17 can be called done: dynamic `{app, capability}` resolution driven by sibling-app `tools/list` (`17.36`/`17.44`), real `llama-server` + GGUF and live-provider runs, `17.52`/`17.53`, archived `16.6` release evidence, and Manual Test Checklist T1–T12 with screenshots.
+> Status 2026-12-12: `17.52`/`17.53` done; `xtask app-contract` implemented with **ATP PASS** against the real binary (SSP/EEP/ALP/NWP measured FAIL, sibling PRs remain); `16.6` evidence archived except GPG pubkey publication; Manual Test T1–T12 partially run on a fresh temp profile — **T1/T2/T12 PASS, T3 pass-with-caveat, T9 partial; T4–T8/T10/T11 blocked/not-run** (no provider keys, no `llama-server`/GGUF on host). See `docs/evidence/T1-T12.txt` + screenshots. Still open before Phase 17 can be called done: T4–T11 live runs, dynamic `{app, capability}` resolution (`17.36`/`17.44` remainder), clean-machine T1–T12.
 
 ---
 
