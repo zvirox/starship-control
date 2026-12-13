@@ -33,21 +33,21 @@ export function firstRunSteps(facts: FirstRunFacts): FirstRunStep[] {
       detail: modelDone
         ? facts.hasUsableModel
           ? "A model is selected and ready to chat."
-          : "An enabled provider key is configured."
-        : "Chat needs a model: download a GGUF in Models, or add a provider API key in Settings.",
+          : "Your online account is set up."
+        : "Download a model or connect an online account in Settings.",
       done: modelDone,
     },
     {
       id: "apps",
-      title: "Discover your apps",
+      title: "Connect your apps",
       detail:
         facts.appsFound === null
           ? "Scanning for installed Zvirox apps…"
           : facts.appsFound === 0
-            ? "No Zvirox apps found on this machine yet. Install one, then press Rescan in Connected Apps."
+            ? "No Zvirox apps found on this machine yet. Install one, then press Refresh in Connected Apps."
             : `${facts.appsFound} app(s) found${
                 facts.appsReady !== null
-                  ? `, ${facts.appsReady} ready for MCP`
+                  ? `, ${facts.appsReady} connected`
                   : ""
               }.`,
       done: facts.appsFound !== null && facts.appsFound > 0,
@@ -56,8 +56,8 @@ export function firstRunSteps(facts: FirstRunFacts): FirstRunStep[] {
       id: "diagnostics",
       title: "Run Diagnostics",
       detail: facts.diagnosticsRan
-        ? "Diagnostics ran this session — check Settings → Diagnostics for the detailed rows."
-        : "Settings → Diagnostics runs real checks (database, apps, providers, local model, health) and names the cause of any failure.",
+        ? "See the results in Settings → Diagnostics."
+        : "Check your apps, models and computer for problems.",
       done: facts.diagnosticsRan,
     },
   ];
@@ -132,7 +132,7 @@ export const FirstRunChecklist: React.FC<FirstRunChecklistProps> = ({
             Get set up
           </h2>
           <p className="mt-0.5 text-[12px] text-[var(--text-muted)]">
-            Three steps, each checked against your real system state.
+            Choose a model, connect apps and check your setup.
           </p>
         </div>
         <button

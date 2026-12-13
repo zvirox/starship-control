@@ -53,7 +53,9 @@ impl OpenAiClient {
 #[derive(Serialize)]
 struct OpenAiChatPayload<'a> {
     model: &'a str,
-    messages: Vec<OpenAiMessage<'a>>,
+    messages: Vec<serde_json::Value>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    tools: Vec<serde_json::Value>,
     stream: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     temperature: Option<f32>,
@@ -61,10 +63,38 @@ struct OpenAiChatPayload<'a> {
     max_tokens: Option<u32>,
 }
 
-#[derive(Serialize)]
-struct OpenAiMessage<'a> {
-    role: &'a str,
-    content: &'a str,
+fn wire_messages(req: &ChatRequest) -> Vec<serde_json::Value> {
+    use crate::types::Role;
+    use serde_json::json;
+    let mut out = Vec::new();
+    if let Some(system) = &req.system_prompt {
+        out.push(json!({"role": "system", "content": system}));
+    }
+    // Persisted transcripts may contain results from before call IDs were
+    // recorded. Never send an orphan tool response to a chat provider.
+    let mut pending = std::collections::HashSet::new();
+    for m in &req.messages {
+        let mut msg = json!({"role": m.role, "content": m.content});
+        if let Some(calls) = &m.tool_calls {
+            msg["tool_calls"] = calls
+                .iter()
+                .map(|call| {
+                    pending.insert(call.id.as_str());
+                    json!({"id": call.id, "type":"function", "function":{
+                        "name":call.name, "arguments":call.arguments.to_string()
+                    }})
+                })
+                .collect();
+        }
+        if m.role == Role::Tool {
+            let Some(id) = m.tool_call_id.as_deref().filter(|id| pending.remove(id)) else {
+                continue;
+            };
+            msg["tool_call_id"] = json!(id);
+        }
+        out.push(msg);
+    }
+    out
 }
 
 #[derive(Deserialize)]
@@ -137,8 +167,7 @@ fn drain_tool_calls(pending: &Mutex<PendingCalls>) -> Option<Vec<ToolCall>> {
             .map(|(id, name, arguments)| ToolCall {
                 id,
                 name,
-                arguments: serde_json::from_str(&arguments)
-                    .unwrap_or_else(|_| serde_json::json!({})),
+                arguments: serde_json::from_str(&arguments).unwrap_or(serde_json::Value::Null),
             })
             .collect(),
     )
@@ -168,26 +197,14 @@ impl InferenceEngine for OpenAiClient {
             headers.insert("X-Title", value);
         }
 
-        let messages: Vec<OpenAiMessage<'_>> = req
-            .messages
-            .iter()
-            .map(|m| {
-                let role = match m.role {
-                    crate::types::Role::System => "system",
-                    crate::types::Role::User => "user",
-                    crate::types::Role::Assistant => "assistant",
-                    crate::types::Role::Tool => "tool",
-                };
-                OpenAiMessage {
-                    role,
-                    content: &m.content,
-                }
-            })
-            .collect();
-
         let payload = OpenAiChatPayload {
             model: &self.model_id,
-            messages,
+            messages: wire_messages(&req),
+            tools: req
+                .tools
+                .iter()
+                .map(|tool| serde_json::json!({"type":"function","function":tool}))
+                .collect(),
             stream: true,
             temperature: req.temperature,
             max_tokens: req.max_tokens,
@@ -319,7 +336,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_mid_stream_error_object_is_typed() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
@@ -328,13 +345,28 @@ mod tests {
         let body = "data: {\"error\":{\"message\":\"model overloaded\"}}\n\ndata: [DONE]\n\n";
         let server = tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.expect("accept");
-            let mut buffer = [0_u8; 4096];
-            let _ = socket.read(&mut buffer).await.expect("read");
+            let mut reader = BufReader::new(&mut socket);
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                assert!(reader.read_line(&mut line).await.unwrap() > 0);
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap();
+                }
+            }
+            let mut buffer = vec![0; length];
+            reader.read_exact(&mut buffer).await.unwrap();
+            let posted: serde_json::Value = serde_json::from_slice(&buffer).unwrap();
             let response = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
             );
             socket.write_all(response.as_bytes()).await.expect("write");
+            assert_eq!(posted["messages"][0]["content"], "Use connected apps");
+            assert_eq!(posted["tools"][0]["function"]["name"], "ssp_capture_status");
         });
         let client = OpenAiClient::new(
             format!("http://127.0.0.1:{port}"),
@@ -345,10 +377,14 @@ mod tests {
         let request = ChatRequest {
             model: "stub".to_string(),
             messages: vec![crate::types::Message::user("hello")],
-            system_prompt: None,
+            system_prompt: Some("Use connected apps".into()),
             temperature: None,
             max_tokens: None,
-            tools: vec![],
+            tools: vec![crate::types::ToolDefinition {
+                name: "ssp_capture_status".into(),
+                description: "Check capture".into(),
+                parameters: serde_json::json!({"type":"object"}),
+            }],
             grammar: None,
             stream: true,
         };
@@ -394,4 +430,33 @@ mod tests {
         assert_eq!(calls[0].arguments["categories"][0], "package");
         assert!(drain_tool_calls(&pending).is_none());
     }
+}
+
+#[test]
+fn tool_results_follow_the_originating_call() {
+    use crate::types::{Message, ToolCall};
+    let mut turn = Message::assistant("");
+    turn.tool_calls = Some(vec![ToolCall {
+        id: "call-1".into(),
+        name: "ssp_status".into(),
+        arguments: serde_json::json!({}),
+    }]);
+    let rows = wire_messages(&ChatRequest {
+        model: "test".into(),
+        messages: vec![
+            Message::tool("orphan", "lost"),
+            Message::user("Status?"),
+            turn,
+            Message::tool("idle", "call-1"),
+        ],
+        system_prompt: None,
+        tools: vec![],
+        temperature: None,
+        max_tokens: None,
+        grammar: None,
+        stream: true,
+    });
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[1]["tool_calls"][0]["id"], "call-1");
+    assert_eq!(rows[2]["tool_call_id"], "call-1");
 }

@@ -83,7 +83,11 @@ Chart series order for Starship Control is `--primary, --sky, --amber, --pink, -
   - Left: `20 px` logo, `"Starship Control"` name, `11 px` (`4 px` radius, `1 px` border) version tag read from `tauri.conf.json`.
   - Center: empty `data-tauri-drag-region`; double-click toggles maximize.
   - Right: `ThemeToggle` (sun/moon), thin vertical divider, minimize, maximize/restore, close (`#E5484D` hover). Toggle exists only in the title bar.
-- **Shell:** Collapsible `240 px` → `56 px` `Sidebar` with workspace switcher + `Breadcrumb` header bar + `Command Center` dashboard (`StatCard`s, ECharts `Hub throughput` line chart with `RangeTabs`, `Inference latency` bar chart, `Model states` donut + `DonutLegend`, `ProgressRow` resource list, `DataTable` task & approval queue) and subviews (`Chat`, `Timeline`, `Missions`, `Workflows`, `Connected Apps`, `Tools`, `Models`, `Systems`, `Activity`).
+- **Shell:** Collapsible `240 px` → `56 px` `Sidebar` with workspace switcher + `Breadcrumb` header bar + `Home` dashboard (`StatCard`s, ECharts `Hub throughput` line chart with `RangeTabs`, `Inference latency` bar chart, `Model states` donut + `DonutLegend`, `ProgressRow` resource list, `DataTable` task & approval queue) and subviews (`Chat`, `Timeline`, `History`, `Workflows`, `Connected Apps`, `Tools`, `Models`, `System health`, `Activity`).
+
+Chat uses the main sidebar for search, recent conversations and New chat. Secondary pages sit under More. The conversation has its own scroll area and a centered column up to 760 px wide. It follows replies until the user scrolls up. Latest reply resumes following. The composer remains below the scroll area with a multiline message field, model picker and send button. Shift+Enter inserts a newline. Enter in the composer never approves changes.
+
+Connected Apps shows supported apps in a single list. In Chat, Apps opens an optional 284 px panel with its own scrolling. Status, permission and launch controls wrap within each row. The model picker opens in a centered searchable dialog. Permanent changes require a separate confirmation dialog.
 
 ### 4.2 Floating HUD Window (`420×64`)
 - **Window Config:** `420×64` rectangular solid bar (`decorations: false`, `transparent: false`, `shadow: true`, `alwaysOnTop: true`), `6 px` inner surface radius on `--bg-surface` with `1 px` `--border`. Zero blur, zero dark-theme shadow.

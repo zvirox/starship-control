@@ -512,7 +512,7 @@ export interface PlanDryRunPayload {
 }
 
 export interface ApproveStepPayload {
-  missionId?: number;
+  missionId: number;
   stepId: number;
   signatureToken: string;
 }
@@ -524,7 +524,7 @@ export interface ApproveStepResponse {
 }
 
 export interface RejectStepPayload {
-  missionId?: number;
+  missionId: number;
   stepId: number;
   reason: string;
 }

@@ -97,7 +97,7 @@ export const McpToolInspector: React.FC = () => {
       setExecutionError(
         typeof err === "object" && err !== null && "userMessage" in err
           ? (err as { userMessage: string }).userMessage
-          : "Tool execution failed"
+          : "Tool execution failed",
       );
     } finally {
       setExecuting(false);
@@ -116,10 +116,15 @@ export const McpToolInspector: React.FC = () => {
   return (
     <div className="flex-1 flex overflow-hidden bg-[var(--bg-app)] font-sans">
       <aside className="w-[340px] border-r border-[var(--border)] bg-[var(--bg-surface)] flex flex-col p-4 gap-4 select-none">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <Wrench className="size-4 text-[var(--accent-blue)]" strokeWidth={1.75} />
-            <span className="text-[14px] font-semibold text-[var(--text)]">MCP tool catalog</span>
+            <Wrench
+              className="size-4 text-[var(--accent-blue)]"
+              strokeWidth={1.75}
+            />
+            <span className="text-[14px] font-semibold text-[var(--text)]">
+              App tools
+            </span>
           </div>
           <button
             type="button"
@@ -141,91 +146,100 @@ export const McpToolInspector: React.FC = () => {
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
+              aria-label="Search tools"
               placeholder="Filter tools by name or description..."
               className="w-full rounded-[6px] border border-[var(--border)] bg-[var(--bg-surface-2)] pl-9 pr-3 py-1.5 text-[12px] text-[var(--text)] placeholder:text-[var(--text-faint)] focus-ring focus:border-[var(--border-strong)]"
             />
           </div>
 
-          <div className="flex items-center gap-1 overflow-x-auto pb-1 text-[12px] font-mono">
-            {["all", "eep", "ssp", "alp", "nwp", "atp"].map((app) => (
-              <button
-                key={app}
-                type="button"
-                onClick={() => setActiveAppFilter(app)}
-                className={`px-2 py-1 rounded-[4px] border transition-colors focus-ring cursor-pointer ${
-                  activeAppFilter === app
-                    ? "border-[var(--accent-blue)] bg-[var(--tint-blue)] text-[var(--accent-blue)] font-semibold"
-                    : "border-[var(--border)] bg-[var(--bg-surface-2)] text-[var(--text-muted)] hover:text-[var(--text)]"
-                }`}
-              >
-                {app === "all" ? "All apps" : app.toUpperCase()}
-              </button>
-            ))}
-          </div>
+          <select
+            aria-label="Filter by app"
+            className="focus-ring w-full rounded-md border border-border bg-surface-2 p-2 text-xs"
+            value={activeAppFilter}
+            onChange={(e) => setActiveAppFilter(e.target.value)}
+          >
+            <option value="all">All apps</option>
+            {[...new Map(tools.map((t) => [t.appId, t.appName]))].map(
+              ([id, name]) => (
+                <option value={id} key={id}>
+                  {name}
+                </option>
+              ),
+            )}
+          </select>
         </div>
 
         <div className="flex-1 overflow-y-auto space-y-2 pr-1">
           {loading ? (
-            <div className="p-4 text-center text-[12px] text-[var(--text-muted)]">Loading tool schemas...</div>
+            <div className="p-4 text-center text-[12px] text-[var(--text-muted)]">
+              Loading tools…
+            </div>
           ) : (
             filteredTools.map((t) => {
               const isSelected = selectedTool?.name === t.name;
               return (
-                <div
+                <button
+                  type="button"
                   key={t.name}
                   onClick={() => handleSelectTool(t)}
-                  className={`p-3 rounded-[8px] border text-[12px] cursor-pointer transition-colors ${
+                  className={`focus-ring w-full text-left p-3 rounded-[8px] border text-[12px] cursor-pointer transition-colors ${
                     isSelected
                       ? "border-[var(--accent-blue)] bg-[var(--tint-blue)]"
                       : "border-[var(--border)] bg-[var(--bg-surface-2)] hover:border-[var(--border-strong)]"
                   }`}
                 >
-                  <div className="flex items-center justify-between mb-1">
-                    <span className="font-semibold text-[var(--text)] truncate">{t.name}</span>
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                    <span className="font-semibold text-[var(--text)] truncate">
+                      {t.name.split(".").at(-1)?.replaceAll("_", " ")}
+                    </span>
                     {t.riskTier === 1 ? (
                       <span className="inline-flex items-center gap-1 rounded-[4px] border border-[var(--accent-green)] bg-[var(--tint-green)] px-2 py-0.5 font-mono text-[12px] font-semibold text-[var(--accent-green)]">
                         <ShieldCheck className="size-3.5" strokeWidth={1.75} />
-                        <span>Tier 1</span>
+                        <span>Read only</span>
                       </span>
                     ) : t.riskTier === 2 ? (
                       <span className="inline-flex items-center gap-1 rounded-[4px] border border-[var(--accent-amber)] bg-[var(--tint-amber)] px-2 py-0.5 font-mono text-[12px] font-semibold text-[var(--accent-amber)]">
-                        <AlertTriangle className="size-3.5" strokeWidth={1.75} />
-                        <span>Tier 2</span>
+                        <AlertTriangle
+                          className="size-3.5"
+                          strokeWidth={1.75}
+                        />
+                        <span>Changes</span>
                       </span>
                     ) : (
                       <span className="inline-flex items-center gap-1 rounded-[4px] border border-[var(--accent-red)] bg-[var(--tint-red)] px-2 py-0.5 font-mono text-[12px] font-semibold text-[var(--accent-red)]">
                         <Flame className="size-3.5" strokeWidth={1.75} />
-                        <span>Tier 3</span>
+                        <span>Permanent</span>
                       </span>
                     )}
                   </div>
                   <p className="text-[12px] text-[var(--text-muted)] line-clamp-2 leading-relaxed">
                     {t.description}
                   </p>
-                  <div className="mt-1.5 text-[12px] font-mono text-[var(--text-muted)] flex items-center justify-between">
+                  <div className="mt-1.5 text-[12px] font-mono text-[var(--text-muted)] flex flex-wrap items-center justify-between gap-2">
                     <span className="text-[var(--text)]">{t.appName}</span>
-                    <span>appId: {t.appId}</span>
                   </div>
-                </div>
+                </button>
               );
             })
           )}
         </div>
       </aside>
 
-      <main className="flex-1 flex flex-col p-5 overflow-y-auto gap-5">
+      <main className="min-w-0 flex-1 flex flex-col p-5 overflow-y-auto [overflow-wrap:anywhere] gap-5">
         {selectedTool ? (
           <>
             <div className="space-y-2">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="space-y-1">
                   <h2 className="text-[16px] font-semibold text-[var(--text)] font-mono">
-                    {selectedTool.name}
+                    {selectedTool.name.split(".").at(-1)?.replaceAll("_", " ")}
                   </h2>
                   <p className="text-[12px] text-[var(--text-muted)]">
                     Provided by{" "}
-                    <span className="text-[var(--text)] font-medium">{selectedTool.appName}</span> (
-                    {selectedTool.appId})
+                    <span className="text-[var(--text)] font-medium">
+                      {selectedTool.appName}
+                    </span>{" "}
+                    ({selectedTool.appId})
                   </p>
                 </div>
 
@@ -233,17 +247,17 @@ export const McpToolInspector: React.FC = () => {
                   {selectedTool.riskTier === 1 ? (
                     <span className="inline-flex items-center gap-1.5 rounded-[4px] border border-[var(--border)] bg-[var(--bg-surface)] px-2.5 py-1 text-[12px] font-medium text-[var(--accent-green)]">
                       <ShieldCheck className="size-3.5" strokeWidth={1.75} />
-                      <span>Tier 1 · Safe</span>
+                      <span>Read only</span>
                     </span>
                   ) : selectedTool.riskTier === 2 ? (
                     <span className="inline-flex items-center gap-1.5 rounded-[4px] border border-[var(--border)] bg-[var(--bg-surface)] px-2.5 py-1 text-[12px] font-medium text-[var(--accent-amber)]">
                       <AlertTriangle className="size-3.5" strokeWidth={1.75} />
-                      <span>Tier 2 · Requires approval</span>
+                      <span>Needs approval</span>
                     </span>
                   ) : (
                     <span className="inline-flex items-center gap-1.5 rounded-[4px] border border-[var(--border)] bg-[var(--bg-surface)] px-2.5 py-1 text-[12px] font-medium text-[var(--accent-red)]">
                       <Flame className="size-3.5" strokeWidth={1.75} />
-                      <span>Tier 3 · Signed token required</span>
+                      <span>Permanent change</span>
                     </span>
                   )}
                 </div>
@@ -253,82 +267,88 @@ export const McpToolInspector: React.FC = () => {
                 {selectedTool.description}
               </p>
             </div>
-
-            <div className="space-y-2">
-              <div className="flex items-center gap-1.5 text-[12px] font-medium text-[var(--text-muted)]">
+            <details className="space-y-2">
+              <summary className="focus-ring cursor-pointer text-[12px] font-medium text-muted">
                 <Code2 className="size-3.5" strokeWidth={1.75} />
-                <span>JSON schema (parameters)</span>
-              </div>
+                <span>Advanced options</span>
+              </summary>
+              <p className="select-text text-xs">{selectedTool.name}</p>
               <pre className="rounded-[8px] border border-[var(--border)] bg-[var(--bg-surface)] p-3 text-[12px] font-mono text-[var(--text-muted)] overflow-x-auto">
                 {JSON.stringify(selectedTool.parameters, null, 2)}
               </pre>
-            </div>
-
-            <div className="space-y-2">
-              <div className="flex items-center justify-between text-[12px]">
-                <div className="flex items-center gap-1.5 font-semibold text-[var(--text)]">
-                  <Terminal className="size-3.5 text-[var(--accent-blue)]" strokeWidth={1.75} />
-                  <span>Test dispatcher</span>
-                </div>
-                <span className="text-[12px] font-mono text-[var(--text-muted)]">
-                  Transports: live socket → stdio child
-                </span>
-              </div>
-
+            </details>
+            {selectedTool.riskTier !== 1 ? (
+              <p className="text-sm text-muted">
+                Ask in Chat to review this action before it runs.
+              </p>
+            ) : (
               <div className="space-y-2">
-                <textarea
-                  value={callArgs}
-                  onChange={(e) => setCallArgs(e.target.value)}
-                  rows={4}
-                  className="w-full rounded-[6px] border border-[var(--border)] bg-[var(--bg-surface)] p-3 font-mono text-[12px] text-[var(--text)] placeholder:text-[var(--text-faint)] focus-ring focus:border-[var(--border-strong)] resize-none"
-                  placeholder="Enter JSON arguments e.g. {}"
-                />
-
-                <div className="flex items-center justify-between">
-                  <button
-                    type="button"
-                    onClick={handleExecute}
-                    disabled={executing}
-                    className="flex items-center gap-2 rounded-[6px] bg-[var(--primary)] px-4 py-2 text-[12px] font-semibold text-[var(--primary-fg)] transition-opacity hover:opacity-90 active:opacity-80 disabled:opacity-40 focus-ring cursor-pointer"
-                  >
-                    <Play className="size-3.5" strokeWidth={2} />
-                    <span>{executing ? "Dispatching via MCP..." : "Execute tool call"}</span>
-                  </button>
-
-                  <span className="text-[12px] font-mono text-[var(--text-muted)]">
-                    leaseTimeout: 10,000ms
-                  </span>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
+                  <div className="flex items-center gap-1.5 font-semibold text-[var(--text)]">
+                    <Terminal
+                      className="size-3.5 text-[var(--accent-blue)]"
+                      strokeWidth={1.75}
+                    />
+                    <span>Test this tool</span>
+                  </div>
                 </div>
+
+                <div className="space-y-2">
+                  <textarea
+                    value={callArgs}
+                    onChange={(e) => setCallArgs(e.target.value)}
+                    rows={4}
+                    className="w-full rounded-[6px] border border-[var(--border)] bg-[var(--bg-surface)] p-3 font-mono text-[12px] text-[var(--text)] placeholder:text-[var(--text-faint)] focus-ring focus:border-[var(--border-strong)] resize-none"
+                    aria-label="Test options"
+                    placeholder="Enter JSON arguments e.g. {}"
+                  />
+
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={handleExecute}
+                      disabled={executing}
+                      className="flex items-center gap-2 rounded-[6px] bg-[var(--primary)] px-4 py-2 text-[12px] font-semibold text-[var(--primary-fg)] transition-opacity hover:opacity-90 active:opacity-80 disabled:opacity-40 focus-ring cursor-pointer"
+                    >
+                      <Play className="size-3.5" strokeWidth={2} />
+                      <span>{executing ? "Waiting…" : "Run test"}</span>
+                    </button>
+
+                    <span className="text-[12px] font-mono text-[var(--text-muted)]">
+                      10 second limit
+                    </span>
+                  </div>
+                </div>
+
+                {executionResult && (
+                  <div className="space-y-2 pt-2">
+                    <div className="flex items-center gap-1.5 text-[12px] font-semibold text-[var(--accent-green)] font-mono">
+                      <CheckCircle2 className="size-3.5" strokeWidth={1.75} />
+                      <span>Execution result</span>
+                    </div>
+                    <pre className="rounded-[8px] border border-[var(--border)] bg-[var(--bg-surface)] p-3 text-[12px] font-mono text-[var(--text)] overflow-x-auto">
+                      {executionResult}
+                    </pre>
+                  </div>
+                )}
+
+                {executionError && (
+                  <div className="space-y-2 pt-2">
+                    <div className="flex items-center gap-1.5 text-[12px] font-semibold text-[var(--accent-red)] font-mono">
+                      <AlertTriangle className="size-3.5" strokeWidth={1.75} />
+                      <span>Execution error</span>
+                    </div>
+                    <pre className="rounded-[8px] border border-[var(--border)] bg-[var(--bg-surface)] p-3 text-[12px] font-mono text-[var(--accent-red)] overflow-x-auto">
+                      {executionError}
+                    </pre>
+                  </div>
+                )}
               </div>
-
-              {executionResult && (
-                <div className="space-y-2 pt-2">
-                  <div className="flex items-center gap-1.5 text-[12px] font-semibold text-[var(--accent-green)] font-mono">
-                    <CheckCircle2 className="size-3.5" strokeWidth={1.75} />
-                    <span>Execution result</span>
-                  </div>
-                  <pre className="rounded-[8px] border border-[var(--border)] bg-[var(--bg-surface)] p-3 text-[12px] font-mono text-[var(--text)] overflow-x-auto">
-                    {executionResult}
-                  </pre>
-                </div>
-              )}
-
-              {executionError && (
-                <div className="space-y-2 pt-2">
-                  <div className="flex items-center gap-1.5 text-[12px] font-semibold text-[var(--accent-red)] font-mono">
-                    <AlertTriangle className="size-3.5" strokeWidth={1.75} />
-                    <span>Execution error</span>
-                  </div>
-                  <pre className="rounded-[8px] border border-[var(--border)] bg-[var(--bg-surface)] p-3 text-[12px] font-mono text-[var(--accent-red)] overflow-x-auto">
-                    {executionError}
-                  </pre>
-                </div>
-              )}
-            </div>
+            )}{" "}
           </>
         ) : (
           <div className="flex-1 flex items-center justify-center text-[var(--text-muted)] text-[13px]">
-            Select a tool from the catalog to inspect its schema and test dispatch
+            Select an app tool to see what it does.
           </div>
         )}
       </main>

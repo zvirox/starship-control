@@ -572,25 +572,25 @@ export const CockpitDashboard: React.FC<CockpitDashboardProps> = ({
   ];
 
   return (
-    <div className="flex-1 overflow-y-auto bg-[var(--bg-app)] p-5">
+    <div className="bg-[var(--bg-app)] p-5">
       <div className="mx-auto max-w-7xl space-y-4">
         {/* 4 Stat Cards (Models Running, Tokens/sec, GPU & RAM, Pending Approvals) */}
         <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
           <StatCard
-            title="Models running"
+            title="Models ready"
             value={readyModelsCount}
             unit={`/ ${models.length} available`}
             tone="green"
             icon={<Cpu className="size-4" strokeWidth={1.75} />}
           />
           <StatCard
-            title="Streaming rate"
+            title="Reply speed"
             value={
               chunkRateSamples.length > 0
                 ? chunkRateSamples[chunkRateSamples.length - 1].toFixed(1)
                 : "—"
             }
-            unit="chunks/s"
+            unit="parts per second"
             tone="blue"
             icon={<Zap className="size-4" strokeWidth={1.75} />}
             sparkline={chunkRateSamples}
@@ -606,31 +606,30 @@ export const CockpitDashboard: React.FC<CockpitDashboardProps> = ({
           <StatCard
             title="Pending approvals"
             value={pendingApprovals}
-            unit="gates"
+            unit="requests"
             tone={pendingApprovals > 0 ? "red" : "teal"}
             icon={<ShieldAlert className="size-4" strokeWidth={1.75} />}
             delta={{
               value: pendingApprovals > 0 ? "Review" : "Clear",
-              comparison: "Safety Arbiter",
+              comparison: "App actions",
             }}
           />
         </div>
 
         {/* Charts Row: Hub Throughput (Line) + Inference Latency (Bar) */}
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-          <LinearCard level={1} className="lg:col-span-2 p-5 space-y-4">
+        <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
+          <LinearCard level={1} className="xl:col-span-2 p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h3 className="text-[16px] font-semibold text-[var(--text)]">
-                  Network throughput
+                  Network speed
                 </h3>
                 <p className="text-[12px] text-[var(--text-muted)] mt-0.5">
-                  Live download/upload from the health sampler (token rates
-                  are on the Inference latency card)
+                  Download and upload speeds
                 </p>
               </div>
               <span className="text-[12px] text-[var(--text-muted)]">
-                Last 60 live samples
+                Last 60 readings
               </span>
             </div>
             <div ref={lineChartRef} className="h-56 w-full" />
@@ -639,7 +638,7 @@ export const CockpitDashboard: React.FC<CockpitDashboardProps> = ({
           <LinearCard level={1} className="p-5 space-y-4">
             <div>
               <h3 className="text-[16px] font-semibold text-[var(--text)]">
-                Inference latency
+                Time to first reply
               </h3>
               <p className="text-[12px] text-[var(--text-muted)] mt-0.5">
                 Click any bar to inspect breakdown (ms)
@@ -647,7 +646,7 @@ export const CockpitDashboard: React.FC<CockpitDashboardProps> = ({
             </div>
             {latencySamples.length === 0 ? (
               <div className="flex h-56 items-center justify-center text-[12px] text-[var(--text-muted)]">
-                No inference yet — send a message
+                Send a message to see response times.
               </div>
             ) : (
               <div ref={barChartRef} className="h-56 w-full" />
@@ -656,14 +655,14 @@ export const CockpitDashboard: React.FC<CockpitDashboardProps> = ({
         </div>
 
         {/* Bottom Analytics Row: Model States Donut + Resource Use Progress Rows */}
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
           <LinearCard level={1} className="p-5 space-y-4">
             <div>
               <h3 className="text-[16px] font-semibold text-[var(--text)]">
                 Model states
               </h3>
               <p className="text-[12px] text-[var(--text-muted)] mt-0.5">
-                Engine lifecycle distribution
+                Download and availability
               </p>
             </div>
             <div className="flex flex-col items-center gap-3">
@@ -672,14 +671,14 @@ export const CockpitDashboard: React.FC<CockpitDashboardProps> = ({
             </div>
           </LinearCard>
 
-          <LinearCard level={1} className="lg:col-span-2 p-5 space-y-4">
+          <LinearCard level={1} className="xl:col-span-2 p-5 space-y-4">
             <div className="flex items-center justify-between gap-2">
               <div>
                 <h3 className="text-[16px] font-semibold text-[var(--text)]">
                   Resource use per model
                 </h3>
                 <p className="text-[12px] text-[var(--text-muted)] mt-0.5">
-                  Threshold bands: green nominal, amber elevated, red critical
+                  Green is normal. Red means high use.
                 </p>
               </div>
               <LinearButton
@@ -711,7 +710,7 @@ export const CockpitDashboard: React.FC<CockpitDashboardProps> = ({
                 Task and approval queue
               </h3>
               <p className="text-[12px] text-[var(--text-muted)] mt-0.5">
-                Live orchestrator steps, signed gates, and recent missions
+                Recent requests and actions waiting for you
               </p>
             </div>
             <div className="flex items-center gap-2">
@@ -727,7 +726,7 @@ export const CockpitDashboard: React.FC<CockpitDashboardProps> = ({
                 size="sm"
                 onClick={() => onNavigateTab("chat")}
               >
-                Open agent chat
+                Open chat
               </LinearButton>
             </div>
           </div>

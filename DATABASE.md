@@ -135,7 +135,7 @@ Versioned execution plans decomposed from user goals.
 | `approved_at` | `TEXT` | `NULL` | Timestamp of user consent. |
 | `created_at` | `TEXT` | `NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))` | Plan creation timestamp. |
 | `updated_at` | `TEXT` | `NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))` | Status update timestamp. |
-| `planner_mode` | `TEXT` | `NOT NULL DEFAULT 'template'` | *(0012)* Which planner produced the plan: `'model'` (real LLM planner) or `'template'`. Reloaded plans report this instead of a fabricated value. |
+| `planner_mode` | `TEXT` | `NOT NULL DEFAULT 'template'` | *(0012)* Plan provenance. Workflows use `model` or `template`. Chat uses `chat_model` or `chat_template` to route approved steps and save outcomes in the conversation. IPC exposes the underlying `model` or `template` mode for both. |
 | `model_usable` | `INTEGER` | `NOT NULL DEFAULT 0` | *(0012)* `1` only when a usable model produced the plan; `0` for template fallback. |
 
 ---

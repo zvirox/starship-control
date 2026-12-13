@@ -12,6 +12,7 @@ pub fn scan_and_sync_manifests(db: &Database) -> Result<Vec<AppRecord>, CoreErro
     let roots = DiscoveryRoots::detect();
     let discovered = discover(&roots, &known_apps());
 
+    let mut current = Vec::new();
     let now = now_utc();
     for app in &discovered {
         let socket_exists = app
@@ -19,7 +20,8 @@ pub fn scan_and_sync_manifests(db: &Database) -> Result<Vec<AppRecord>, CoreErro
             .as_ref()
             .is_some_and(|s| std::path::Path::new(s).exists());
         let record = app_record(app, socket_exists, &now);
-        let _ = db.upsert_app(&record);
+        db.upsert_app(&record)?;
+        current.push(record);
     }
 
     info!(
@@ -36,7 +38,10 @@ pub fn scan_and_sync_manifests(db: &Database) -> Result<Vec<AppRecord>, CoreErro
             .count()
     );
 
-    db.list_apps()
+    // Older releases cached arbitrary Flatpaks. Preserve history, but only
+    // return apps seen in this scan.
+    current.sort_by(|a, b| a.display_name.cmp(&b.display_name));
+    Ok(current)
 }
 
 fn app_record(app: &DiscoveredApp, socket_exists: bool, now: &str) -> AppRecord {

@@ -190,7 +190,7 @@ export const ModelControlView: React.FC<ModelControlViewProps> = ({
             <span>Model control and Hugging Face Hub</span>
           </h2>
           <p className="text-[12px] text-[var(--text-muted)]">
-            Discover, download, and verify local GGUF quantizations directly on your hardware
+            Find and download models to use on this computer.
           </p>
         </div>
 
@@ -205,13 +205,13 @@ export const ModelControlView: React.FC<ModelControlViewProps> = ({
       <LinearCard level={1} className="p-5">
         {metrics.length === 0 && downloadThroughput.length === 0 ? (
           <div className="py-8 text-center text-[12px] text-[var(--text-muted)]">
-            No inference yet — send a message
+            Send a message to see response times.
           </div>
         ) : (
           <>
             <LinearTelemetryChart
-              title="Engine telemetry"
-              subtitle="Measured from completed chat streams"
+              title="Response times"
+              subtitle="Based on recent chats"
               unit=""
               timestamps={metrics.map((m) => new Date(m.tsMs).toLocaleTimeString())}
               series={[
@@ -238,7 +238,7 @@ export const ModelControlView: React.FC<ModelControlViewProps> = ({
               ]}
             />
             <div className="mt-2 text-[11px] text-[var(--text-muted)]">
-              Source: measured chat streams · last request{" "}
+              Last reply{" "}
               {new Date(metrics[0].tsMs).toLocaleString()}
             </div>
           </>
@@ -318,7 +318,7 @@ export const ModelControlView: React.FC<ModelControlViewProps> = ({
 
       <div className="space-y-3 pt-3 border-t border-[var(--border)]">
         <h3 className="text-[12px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
-          Discover GGUF models on Hugging Face Hub
+          Find models on Hugging Face
         </h3>
 
         <form onSubmit={handleSearch} className="flex gap-2">
@@ -376,12 +376,12 @@ export const ModelControlView: React.FC<ModelControlViewProps> = ({
                   {hf.compatibility === "fits_in_vram" ? (
                     <span className="text-[var(--text)] font-medium flex items-center gap-1.5">
                       <span className="size-1.5 rounded-full bg-[var(--accent-green)]" />
-                      Fits in VRAM
+                      Fits in graphics memory
                     </span>
                   ) : hf.compatibility === "partial_offload" ? (
                     <span className="text-[var(--text)] font-medium flex items-center gap-1.5">
                       <span className="size-1.5 rounded-full bg-[var(--accent-amber)]" />
-                      Partial offload
+                      Uses system memory too
                     </span>
                   ) : (
                     <span className="text-[var(--text)] font-medium flex items-center gap-1.5">
@@ -414,7 +414,7 @@ export const ModelControlView: React.FC<ModelControlViewProps> = ({
 
                 <div className="flex items-center justify-between pt-3 border-t border-[var(--border)]">
                   <span className="text-[12px] font-mono text-[var(--text-muted)]">
-                    Est. VRAM: ~{(hf.vram_required_mb / 1024).toFixed(1)} GB
+                    Graphics memory ~{(hf.vram_required_mb / 1024).toFixed(1)} GB
                   </span>
 
                   {isInstalled ? (

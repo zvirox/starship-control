@@ -256,6 +256,34 @@ impl Database {
         })
     }
 
+    /// Only one window can accept or reject the current request.
+    pub fn decide_pending_step(
+        &self,
+        step_id: i64,
+        mission_id: i64,
+        approve: bool,
+    ) -> Result<(), CoreError> {
+        let decision = if approve { "approved" } else { "rejected" };
+        let changed = self.with_conn(|conn| {
+            conn.execute(
+                "UPDATE plan_steps SET approval_status=?1
+                 WHERE id=?2 AND approval_status='pending' AND execution_status='pending'
+                   AND plan_id=(SELECT MAX(id) FROM plans WHERE mission_id=?3)",
+                params![decision, step_id, mission_id],
+            )
+        })?;
+        if changed == 1 {
+            Ok(())
+        } else {
+            Err(CoreError::safety(
+                "safety.permission_denied",
+                false,
+                "This request is no longer waiting for your approval.",
+                None,
+            ))
+        }
+    }
+
     /// Updates approval status for a specific plan step (`'approved'` or `'rejected'`).
     pub fn update_step_approval(&self, step_id: i64, status: &str) -> Result<(), CoreError> {
         self.with_conn(|conn| {
@@ -395,8 +423,17 @@ mod tests {
 
         // Update step approval
         let step_2_id = active_steps[1].id;
-        db.update_step_approval(step_2_id, "approved")
+        assert!(
+            db.decide_pending_step(step_2_id, mission_id + 1, true)
+                .is_err()
+        );
+        db.decide_pending_step(step_2_id, mission_id, true)
             .expect("update approval");
+        assert!(db.decide_pending_step(step_2_id, mission_id, true).is_err());
+        assert!(
+            db.decide_pending_step(step_2_id, mission_id, false)
+                .is_err()
+        );
         let updated_step = db.get_plan_step(step_2_id).expect("get step").unwrap();
         assert_eq!(updated_step.approval_status, "approved");
 

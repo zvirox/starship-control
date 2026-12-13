@@ -80,13 +80,25 @@ Creates a new mission session.
 * **Errors:** `db.write_failed`, `infer.model_not_found`.
 
 #### `cmd_mission_send_prompt` (`cmd://mission_send_prompt`)
-Dispatches a new user message or instruction to an active mission. The model
-request includes the mission's stored user/assistant/tool messages (newest kept
-first, trimmed at 40 messages / ~24k characters); no fabricated history is added.
-Model-issued `tool_calls` are parsed, converted to a validated `tasksheet/1`,
-Tier-1 calls run through the MCP router and their results are fed back as `tool`
-messages; Tier 2/3 calls create an approval gate instead. Loop depth is capped
-at 6 turns.
+Saves a user message and starts a turn. Chat keeps the newest history within
+40 messages and about 24,000 characters. Providers receive the system prompt
+and, for models that advertise tool support, the available actions. An action
+must match a host-defined tool and the current app handshake, or an explicit
+host launch action. Provider-safe aliases map back to app and tool names in
+Rust. Results are untrusted data and retain their originating call IDs within
+the turn. A turn emits one final completion or error, including after tool use.
+
+Chat also handles explicit requests to list supported apps, open one by name,
+or record the screen for 1–3,600 seconds without a provider call. Timed recording
+requires Screen Studio Pro to offer both start and stop. The approved action
+uses the new recording ID to stop that take. Starship must remain open. Easy
+Edits Pro currently has no import action.
+
+Read-only actions can run over an existing verified connection. Each change
+requires its own review. A closed app also needs permission for its current
+executable before launch. Chat never starts a process to look for tools.
+The tool loop is capped at six turns.
+
 * **Payload:**
   ```json
   {
@@ -158,7 +170,13 @@ Fetches the current task sheet and steps for an active mission.
   ```
 
 #### `cmd_plan_approve_step` / `cmd_plan_reject_step` (`cmd_plan_create`, `cmd_plan_generate`, `cmd_plan_preview`, `cmd_plan_dry_run`)
-Manages task sheet generation, static dry-run preview (`PlanPreview` / `DryRunReport`), signed HMAC-SHA256 human step approval, rejection, and `cmd_audit_list_logs` queries.
+Both decisions require `missionId` and `stepId`. Approval requires the
+`signatureToken` issued by Rust for that plan, step and tool. Rejection takes
+a `reason`. A decision can claim a pending step of the latest plan for the
+specified mission only once. Chat appends the result, failure or cancellation
+to the conversation. Reloading a pending plan supplies a valid token for the
+current process. Plan generation, static preview and audit queries remain
+separate commands.
 
 #### `cmd://pipeline_screencast`
 Generates and activates a multi-app screencast pipeline (SSP $\to$ ALP $\to$ EEP) with automatic silence ripple cuts from CET telemetry.
@@ -211,12 +229,14 @@ Generates and activates a cross-app system health inspection and disk cleanup pi
 ### 2.5 App Topology, MCP & Health Commands
 
 - **`cmd_topology_list_apps`** / **`cmd_topology_launch_app`** / **`cmd_topology_ping_app`** — Discovers, pings, and spawns connected desktop apps (`eep`, `ssp`, `alp`, `nwp`, `atp`).
-- **`cmd_mcp_list_tools`** / **`cmd_mcp_call_tool`** — Aggregates and invokes tools over `SO_PEERCRED`-verified Unix sockets or headless `--mcp` stdio child processes.
+- **`cmd_mcp_list_tools`** / **`cmd_mcp_call_tool`** — Lists supported actions and their effective risk levels. The tool inspector may test only read-only tools on an existing `SO_PEERCRED`-verified socket. Use Chat to request a change.
 - **`cmd_health_get_snapshot`** / **`cmd_health_get_history`** / **`cmd_health_get_thresholds`** / **`cmd_health_set_thresholds`** — Reads 1 Hz telemetry snapshots, historical rollups (`1m`/`1h`/`15m`), and overload thresholds.
 - **`cmd_infer_metrics_history{range}`** — Returns measured inference requests (`tokensPerSec`, first-token and total latency, provider/model, error code) for `15m` (default), `1h` or `24h`. Empty on a fresh profile.
 
 #### `cmd_topology_list_apps` (`cmd://topology_list_apps`)
-Lists discovered applications without starting them. This also applies to
+Lists the five supported integrations found in the current scan, without
+starting them. Unknown Flatpaks, unrelated manifests or sockets, and stale
+database rows are excluded. Both Connected Apps and Chat use this list. This also applies to
 `cmd_topology_rescan`, refreshes after trust approval, and background scans.
 An installed executable with no bridge is `binary_only` and `offline`, with
 zero verified tools. A failed socket handshake is `bridge_incompatible` and

@@ -134,11 +134,11 @@ export const HeaderStatus: React.FC<HeaderStatusProps> = ({ data }) => {
         </span>
       )}
       <span className="h-3 w-px bg-[var(--border)]" aria-hidden="true" />
-      <span title="Apps classified mcp_ready by the last topology scan">
+      <span title="Apps available to chat">
         {appsLabel}
       </span>
       <span className="h-3 w-px bg-[var(--border)]" aria-hidden="true" />
-      <span title="Health governor state">Health: {healthLabel}</span>
+      <span title="Computer health">Health: {healthLabel}</span>
     </div>
   );
 };

@@ -166,12 +166,12 @@ export const ModelSettingsModal: React.FC<ModelSettingsModalProps> = ({ isOpen, 
     <LinearDialog
       open={isOpen}
       onClose={onClose}
-      title="Cloud providers and API keys"
+      title="Model settings"
       icon={<Cloud className="size-4 text-[var(--text-muted)]" strokeWidth={1.75} />}
       footer={
         <>
           <span className="font-mono text-[12px] text-[var(--text-muted)]">
-            Protected SQLite storage (provider_configs)
+            Keys are stored on this computer
           </span>
           <div className="flex items-center gap-2">
             <LinearButton variant="secondary" size="sm" onClick={onClose}>
@@ -203,7 +203,7 @@ export const ModelSettingsModal: React.FC<ModelSettingsModalProps> = ({ isOpen, 
                   : "border border-transparent text-[var(--text-muted)] hover:text-[var(--text)]"
               }`}
             >
-              {v === "providers" ? "Providers" : v === "diagnostics" ? "Diagnostics" : "Engine"}
+              {v === "providers" ? "Online models" : v === "diagnostics" ? "Diagnostics" : "On this computer"}
             </button>
           ))}
         </div>
@@ -281,7 +281,7 @@ export const ModelSettingsModal: React.FC<ModelSettingsModalProps> = ({ isOpen, 
             </div>
           )}
           <p className="text-[var(--text-muted)]">
-            Validated with a one-token call; the model is added to the picker only on success.
+            We’ll test the model before adding it to your list.
           </p>
         </div>
 

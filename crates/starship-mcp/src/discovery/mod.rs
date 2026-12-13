@@ -176,6 +176,7 @@ pub fn discover(roots: &DiscoveryRoots, known: &[KnownApp]) -> Vec<DiscoveredApp
     }
     merge_all(&mut found, scan_bridge_sockets(&roots.bridge_dir, known));
 
+    found.retain(|app| known.iter().any(|k| k.app_id == app.app_id));
     found
 }
 
@@ -356,7 +357,7 @@ pub fn scan_desktop_files(dirs: &[PathBuf], known: &[KnownApp]) -> Vec<Discovere
 /// Source 4: Flatpak apps (`flatpak list --app --columns=application,version`).
 #[must_use]
 pub fn scan_flatpak(known: &[KnownApp]) -> Vec<DiscoveredApp> {
-    let mut out = Vec::new();
+    let out = Vec::new();
     let Ok(output) = std::process::Command::new("flatpak")
         .args(["list", "--app", "--columns=application,version"])
         .output()
@@ -366,7 +367,11 @@ pub fn scan_flatpak(known: &[KnownApp]) -> Vec<DiscoveredApp> {
     if !output.status.success() {
         return out;
     }
-    let text = String::from_utf8_lossy(&output.stdout);
+    parse_flatpak(&String::from_utf8_lossy(&output.stdout), known)
+}
+
+fn parse_flatpak(text: &str, known: &[KnownApp]) -> Vec<DiscoveredApp> {
+    let mut out = Vec::new();
     for line in text.lines() {
         let mut parts = line.splitn(2, '\t');
         let app_id = parts.next().unwrap_or("").trim();
@@ -384,10 +389,8 @@ pub fn scan_flatpak(known: &[KnownApp]) -> Vec<DiscoveredApp> {
                     .next()
                     .is_some_and(|tail| k.aliases.contains(&tail))
         });
-        let (id, name) = match matched {
-            Some(k) => (k.app_id.to_string(), k.name.to_string()),
-            None => (app_id.to_string(), app_id.to_string()),
-        };
+        let Some(app) = matched else { continue };
+        let (id, name) = (app.app_id.to_owned(), app.name.to_owned());
         out.push(DiscoveredApp {
             app_id: id,
             name,
@@ -489,6 +492,16 @@ mod tests {
     }
 
     #[test]
+    fn unrelated_flatpaks_are_not_integrations() {
+        let apps = parse_flatpak(
+            "ai.storyteller.pdfcraft\t1.2\ncom.example.screen-studio-pro\t2",
+            &known_apps(),
+        );
+        assert_eq!(apps.len(), 1);
+        assert_eq!(apps[0].app_id, "ssp");
+    }
+
+    #[test]
     fn known_catalog_has_no_fake_paths() {
         for app in known_apps() {
             assert_ne!(app.app_id.len(), 0);
@@ -517,6 +530,7 @@ mod tests {
         };
         fs::write(manifest_dir.join("atp.json"), manifest.to_json().unwrap()).unwrap();
         fs::write(bridge_dir.join("eep.sock"), b"").unwrap();
+        fs::write(bridge_dir.join("other.sock"), b"").unwrap();
 
         let roots = DiscoveryRoots {
             manifest_dirs: vec![manifest_dir],
@@ -530,6 +544,7 @@ mod tests {
         assert_eq!(atp.source, DiscoverySource::Manifest);
         assert_eq!(atp.version, "0.1.0");
         assert!(atp.socket_path.is_some());
+        assert_eq!(found.len(), 2, "only supported apps belong in the cockpit");
         let eep = found.iter().find(|a| a.app_id == "eep").unwrap();
         assert_eq!(eep.source, DiscoverySource::Socket);
     }

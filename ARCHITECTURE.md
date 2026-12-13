@@ -247,6 +247,8 @@ When a sub-app (such as EEP) is installed, its `starship-plugin` writes a standa
 
 Starship Control watches the manifest and bridge directories with `notify` and polls every 30 seconds. The watcher ignores read-only access so scanning a manifest cannot schedule another scan. Discovery reads metadata and checks existing sockets with `SO_PEERCRED` and a bounded MCP handshake. It never executes a discovered binary, even after trust approval or a failed handshake. GUI applications can open windows for unrecognized CLI flags.
 
+Discovery merges only known app IDs into the current list. Historical registry rows remain in SQLite. Chat uses live socket handshakes and a host-defined action list. An explicit approved launch can start a trusted app. Timed recording combines a start and a stop for the same recording ID within the approved duration. Workflow execution can still use the hybrid route below.
+
 ### 6.2 Connection Phase (Hybrid Routing)
 
 ```
@@ -345,7 +347,7 @@ To prevent agent hallucinations from damaging user projects or files, all tool c
        Immediately            Immediately           Notify Agent
 ```
 
-* **Signed Action Tokens:** When a user clicks **Approve**, the UI signs an ephemeral action token validated by the Rust core before dispatching the MCP call.
+* **Signed Action Tokens:** Rust issues the step token with a process-specific secret. The UI returns it on explicit approval. Rust verifies the token and atomically claims the pending step before dispatch.
 * **Undo & Checkpoints:** When targeting EEP or ALP, Starship Control instructs the sub-app to create a versioned checkpoint or project branch before executing mutating operations.
 
 ---

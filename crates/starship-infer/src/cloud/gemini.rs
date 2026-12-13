@@ -33,7 +33,9 @@ impl GeminiClient {
 
 #[derive(Serialize)]
 struct GeminiPayload<'a> {
-    contents: Vec<GeminiContent<'a>>,
+    contents: Vec<serde_json::Value>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    tools: Vec<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     system_instruction: Option<GeminiSystemInstruction<'a>>,
 }
@@ -43,10 +45,37 @@ struct GeminiSystemInstruction<'a> {
     parts: Vec<GeminiPart<'a>>,
 }
 
-#[derive(Serialize)]
-struct GeminiContent<'a> {
-    role: &'a str,
-    parts: Vec<GeminiPart<'a>>,
+fn wire_contents(req: &ChatRequest) -> Vec<serde_json::Value> {
+    use crate::types::Role;
+    use serde_json::json;
+    let mut out = Vec::new();
+    let mut pending = std::collections::HashMap::new();
+    for m in &req.messages {
+        let mut parts = Vec::new();
+        let role = if m.role == Role::Assistant {
+            "model"
+        } else {
+            "user"
+        };
+        if m.role == Role::Tool {
+            let Some(name) = m.tool_call_id.as_deref().and_then(|id| pending.remove(id)) else {
+                continue;
+            };
+            parts.push(json!({"functionResponse":{"name":name,"response":{"result":m.content}}}));
+        } else {
+            if !m.content.is_empty() {
+                parts.push(json!({"text":m.content}));
+            }
+            for call in m.tool_calls.iter().flatten() {
+                pending.insert(call.id.as_str(), call.name.as_str());
+                parts.push(json!({"functionCall":{"name":call.name,"args":call.arguments}}));
+            }
+        }
+        if !parts.is_empty() {
+            out.push(json!({"role":role,"parts":parts}));
+        }
+    }
+    out
 }
 
 #[derive(Serialize)]
@@ -102,20 +131,7 @@ impl InferenceEngine for GeminiClient {
         let mut headers = HeaderMap::new();
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
 
-        let mut contents = Vec::new();
-        for m in &req.messages {
-            let role = match m.role {
-                crate::types::Role::Assistant => "model",
-                crate::types::Role::User
-                | crate::types::Role::Tool
-                | crate::types::Role::System => "user",
-            };
-            contents.push(GeminiContent {
-                role,
-                parts: vec![GeminiPart { text: &m.content }],
-            });
-        }
-
+        let contents = wire_contents(&req);
         let system_instruction = req
             .system_prompt
             .as_deref()
@@ -126,6 +142,11 @@ impl InferenceEngine for GeminiClient {
         let payload = GeminiPayload {
             contents,
             system_instruction,
+            tools: if req.tools.is_empty() {
+                vec![]
+            } else {
+                vec![serde_json::json!({"functionDeclarations":req.tools})]
+            },
         };
 
         let response = self
@@ -222,4 +243,36 @@ impl InferenceEngine for GeminiClient {
     fn provider_type(&self) -> &'static str {
         "cloud_gemini"
     }
+}
+
+#[test]
+fn tool_results_follow_the_originating_call() {
+    use crate::types::{Message, ToolCall};
+    let mut turn = Message::assistant("");
+    turn.tool_calls = Some(vec![ToolCall {
+        id: "call-1".into(),
+        name: "ssp_status".into(),
+        arguments: serde_json::json!({}),
+    }]);
+    let rows = wire_contents(&ChatRequest {
+        model: "test".into(),
+        messages: vec![
+            Message::tool("orphan", "lost"),
+            Message::user("Status?"),
+            turn,
+            Message::tool("idle", "call-1"),
+        ],
+        system_prompt: None,
+        tools: vec![],
+        temperature: None,
+        max_tokens: None,
+        grammar: None,
+        stream: true,
+    });
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[1]["parts"][0]["functionCall"]["name"], "ssp_status");
+    assert_eq!(
+        rows[2]["parts"][0]["functionResponse"]["name"],
+        "ssp_status"
+    );
 }

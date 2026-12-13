@@ -28,6 +28,7 @@ export interface SidebarProps {
   onSelectWorkspace?: (id: string) => void;
   collapsed?: boolean;
   onToggleCollapse?: () => void;
+  children?: React.ReactNode;
   footer?: React.ReactNode;
   className?: string;
 }
@@ -37,13 +38,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
   activeId,
   onSelect,
   workspaces = [
-    { id: "local", name: "Starship Local", subtitle: "Orchestrator node" },
-    { id: "hybrid", name: "Hybrid Cloud", subtitle: "External SSE fallback" },
+    { id: "local", name: "This computer", subtitle: "Local workspace" },
+    { id: "hybrid", name: "Cloud", subtitle: "Online workspace" },
   ],
   activeWorkspaceId = "local",
   onSelectWorkspace,
   collapsed = false,
   onToggleCollapse,
+  children,
   footer,
   className = "",
 }) => {
@@ -54,11 +56,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
   return (
     <aside
       aria-label="Primary Sidebar"
-      className={`shrink-0 flex flex-col justify-between bg-[var(--bg-app)] border-r border-[var(--border)] select-none transition-[width] duration-150 ease-out ${
+      className={`shrink-0 flex flex-col bg-sidebar border-r border-[var(--border)] select-none transition-[width] duration-150 ease-out ${
         collapsed ? "w-[56px]" : "w-[240px]"
       } ${className}`}
     >
-      <div className="p-2 space-y-3">
+      <div className="shrink-0 p-2 space-y-2">
         {/* Workspace Switcher + Collapse Toggle */}
         <div className="relative flex items-center gap-1">
           {!collapsed && (
@@ -139,7 +141,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 onClick={() => onSelect(item.id)}
                 aria-current={isActive ? "page" : undefined}
                 title={collapsed ? item.label : undefined}
-                className={`w-full h-9 flex items-center rounded-[6px] text-[13px] transition-colors duration-150 ease-out focus-ring cursor-pointer ${
+                className={`w-full h-8 flex items-center rounded-[6px] text-[13px] transition-colors duration-150 ease-out focus-ring cursor-pointer ${
                   collapsed ? "justify-center px-0" : "justify-between px-2.5"
                 } ${
                   isActive
@@ -167,6 +169,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </nav>
       </div>
 
+      {children}
       {footer && (
         <div className="p-2 border-t border-[var(--border)]">{footer}</div>
       )}

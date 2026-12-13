@@ -41,7 +41,7 @@ export const LinearDialog: React.FC<LinearDialogProps> = ({
     >
       <LinearCard
         level={3}
-        className={`w-full ${maxWidthClass} p-5 space-y-4`}
+        className={`w-full max-h-[90vh] overflow-y-auto ${maxWidthClass} p-5 space-y-4`}
       >
         <div className="flex items-center justify-between border-b border-[var(--border)] pb-3">
           <div className="flex items-center gap-2">

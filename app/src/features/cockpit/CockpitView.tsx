@@ -7,7 +7,8 @@ import {
   Cpu,
   FileText,
   Plus,
-  Send,
+  ArrowUp,
+  Ellipsis,
   ExternalLink,
   Search,
   Settings,
@@ -23,17 +24,19 @@ import {
   TitleBar,
   Sidebar,
   Breadcrumb,
-  StatusPill,
   LinearButton,
   type SidebarNavItem,
 } from "../../components/linear";
 import { CockpitDashboard } from "./CockpitDashboard";
-import { ChatCanvas } from "../../components/cockpit/ChatCanvas";
+import {
+  ChatCanvas,
+  useChatStream,
+  chatError,
+} from "../../components/cockpit/ChatCanvas";
 import { ModelSettingsModal } from "../../components/cockpit/ModelSettingsModal";
 import { ModelPicker } from "../../components/cockpit/ModelPicker";
 import { ModelControlView } from "../../components/cockpit/ModelControlView";
 import { AppTopologyView } from "../../components/cockpit/AppTopologyView";
-import { AppTopologyDrawer } from "../../components/cockpit/AppTopologyDrawer";
 import { McpToolInspector } from "../../components/cockpit/McpToolInspector";
 import { ActionApprovalCard } from "../../components/cockpit/ActionApprovalCard";
 import { AuditLogView } from "../../components/cockpit/AuditLogView";
@@ -89,16 +92,16 @@ export function isUsableModel(m: ModelRecord): boolean {
 }
 
 const TAB_LABELS: Record<CockpitTab, string> = {
-  overview: "Command Center",
-  chat: "Agent Chat",
-  timeline: "Mission Timeline",
-  history: "Mission History",
-  workflows: "Cross-App Workflows",
+  overview: "Home",
+  chat: "Chat",
+  timeline: "Timeline",
+  history: "Chat history",
+  workflows: "Workflows",
   apps: "Connected Apps",
-  tools: "MCP Tool Inspector",
-  models: "Models & Hub",
+  tools: "App tools",
+  models: "Models",
   systems: "System Health",
-  activity: "Audit Trail",
+  activity: "Activity",
 };
 
 export const CockpitView: React.FC = () => {
@@ -114,19 +117,31 @@ export const CockpitView: React.FC = () => {
   const [missions, setMissions] = useState<MissionRecord[]>([]);
   const [activeMissionId, setActiveMissionId] = useState<number>(0);
   const [searchQuery, setSearchQuery] = useState("");
-  const [isStreaming, setIsStreaming] = useState<boolean>(false);
+  const stream = useChatStream();
+  const [creating, setCreating] = useState(false);
+  const [more, setMore] = useState(false);
+  const [showApps, setShowApps] = useState(false);
+  const [running, setRunning] = useState<number | null>(null);
+  const [deleting, setDeleting] = useState<number | null>(null);
+  const isStreaming = creating || stream.pending !== null;
+  const currentMission = useRef(0);
+  const planRequest = useRef(0);
   const [isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false);
   const [activePlan, setActivePlan] = useState<PlanActiveResponse | null>(null);
   const [approvalGate, setApprovalGate] = useState<ApprovalNeededEvent | null>(
-    null
+    null,
   );
   // Live header status (17.52): provider test verdicts, mcp_ready count and
   // health governor state. `null` means "not measured yet" — never faked.
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
-  const [appsReady, setAppsReady] = useState<number | null>(null);
+  const [apps, setApps] = useState<ListAppsResponse["apps"] | null>(null);
+  const appsReady =
+    apps?.filter((a) => a.classification === "mcp_ready").length ?? null;
+  const appsFound =
+    apps?.filter((a) => a.classification !== "not_installed").length ?? null;
   const [healthState, setHealthState] = useState<HealthState | null>(null);
   // First-run checklist (17.53) facts + dismissal (persisted like theme).
-  const [appsFound, setAppsFound] = useState<number | null>(null);
+
   const [diagnosticsRan, setDiagnosticsRan] = useState(false);
   const [checklistDismissed, setChecklistDismissed] = useState<boolean>(() => {
     try {
@@ -141,25 +156,34 @@ export const CockpitView: React.FC = () => {
 
   const handleSelectModel = useCallback(
     async (model: ModelRecord) => {
-      setActiveModel(model);
+      if (isStreaming) return;
+      if (!activeMissionId) setActiveModel(model);
       if (activeMissionId) {
         try {
           await invoke("cmd_mission_set_model", {
             payload: { missionId: activeMissionId, modelId: model.id },
           });
+          setMissions((rows) =>
+            rows.map((m) =>
+              m.id === activeMissionId
+                ? { ...m, active_model_id: model.id }
+                : m,
+            ),
+          );
         } catch (e) {
-          console.warn("Failed to switch mission model:", e);
+          stream.finish(activeMissionId, chatError(e));
         }
       }
     },
-    [activeMissionId],
+    [activeMissionId, stream.finish, isStreaming],
   );
 
   const handleRefreshModels = useCallback(async () => {
     try {
-      const providers = await invoke<
-        { providerId: string; isEnabled: boolean; hasKey: boolean }[]
-      >("cmd_provider_list");
+      const providers =
+        await invoke<
+          { providerId: string; isEnabled: boolean; hasKey: boolean }[]
+        >("cmd_provider_list");
       for (const provider of providers) {
         if (!provider.isEnabled || !provider.hasKey) continue;
         await invoke("cmd_provider_refresh_models", {
@@ -190,7 +214,14 @@ export const CockpitView: React.FC = () => {
     }
   }, []);
 
-  const inputRef = useRef<HTMLInputElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  React.useLayoutEffect(() => {
+    const el = inputRef.current;
+    if (el) {
+      el.style.height = "auto";
+      el.style.height = el.scrollHeight + "px";
+    }
+  }, [prompt, navTab, showApps, sidebarCollapsed]);
 
   useEffect(() => {
     async function initHandshake() {
@@ -231,13 +262,7 @@ export const CockpitView: React.FC = () => {
       try {
         const res = await invoke<ListAppsResponse>("cmd_topology_list_apps");
         if (!cancelled) {
-          setAppsReady(
-            res.apps.filter((a) => a.classification === "mcp_ready").length,
-          );
-          setAppsFound(
-            res.apps.filter((a) => a.classification !== "not_installed")
-              .length,
-          );
+          setApps(res.apps);
         }
       } catch (err) {
         console.warn("cmd_topology_list_apps failed:", err);
@@ -258,19 +283,22 @@ export const CockpitView: React.FC = () => {
     void loadAppsReady();
     void loadHealth();
 
-    listen<HealthStateChangedEvent>(
-      "evt://health/state_changed",
-      (event) => {
-        if (!cancelled) setHealthState(event.payload.currentState);
-      },
-    )
-      .then((fn) => unlistens.push(fn))
+    listen<HealthStateChangedEvent>("evt://health/state_changed", (event) => {
+      if (!cancelled) setHealthState(event.payload.currentState);
+    })
+      .then((fn) => {
+        if (cancelled) fn();
+        else unlistens.push(fn);
+      })
       .catch((e: unknown) => console.warn("Health listener failed:", e));
     listen("evt://topology/changed", () => {
       void loadAppsReady();
       void loadProviders();
     })
-      .then((fn) => unlistens.push(fn))
+      .then((fn) => {
+        if (cancelled) fn();
+        else unlistens.push(fn);
+      })
       .catch((e: unknown) => console.warn("Topology listener failed:", e));
 
     return () => {
@@ -297,82 +325,91 @@ export const CockpitView: React.FC = () => {
     diagnosticsRan,
   };
 
-  const loadMissions = useCallback(async () => {
+  const loadMissions = useCallback(async (initial = false) => {
     try {
       const list = await invoke<MissionRecord[]>("cmd_mission_list");
       setMissions(list);
-      if (list.length > 0 && activeMissionId === 0) {
+      if (initial && list.length > 0 && !currentMission.current) {
         setActiveMissionId(list[0].id);
       }
     } catch (err) {
       console.warn("cmd_mission_list call failed:", err);
     }
-  }, [activeMissionId]);
+  }, []);
 
+  const conversation = missions.find((m) => m.id === activeMissionId);
   useEffect(() => {
-    loadMissions();
+    if (conversation)
+      setActiveModel(
+        models.find(
+          (m) => m.id === conversation.active_model_id && isUsableModel(m),
+        ) ?? null,
+      );
+  }, [conversation, models]);
+  useEffect(() => {
+    loadMissions(true);
   }, [loadMissions]);
 
   const fetchActivePlan = useCallback(async (missionId: number) => {
     if (!missionId) return;
+    const request = ++planRequest.current;
     try {
       const plan = await invoke<PlanActiveResponse | null>(
         "cmd_plan_get_active",
-        { payload: { missionId } }
+        { payload: { missionId } },
       );
-      setActivePlan(plan);
+      if (
+        currentMission.current === missionId &&
+        request === planRequest.current
+      )
+        setActivePlan(plan);
     } catch (err) {
       console.warn("Failed to fetch active plan:", err);
     }
   }, []);
 
+  React.useLayoutEffect(() => {
+    currentMission.current = activeMissionId;
+    setApprovalGate(null);
+    setActivePlan(null);
+    setDeleting(null);
+  }, [activeMissionId]);
   useEffect(() => {
-    if (activeMissionId) {
-      fetchActivePlan(activeMissionId);
-    }
-  }, [activeMissionId, fetchActivePlan]);
+    void fetchActivePlan(activeMissionId);
+  }, [activeMissionId, fetchActivePlan, stream.revision]);
 
   useEffect(() => {
-    let unlisten: (() => void) | undefined;
-    async function setupApprovalListener() {
-      unlisten = await listen<ApprovalNeededEvent>(
-        "evt://plan/approval_needed",
-        (event) => {
-          if (event.payload.missionId === activeMissionId) {
-            setApprovalGate(event.payload);
-            fetchActivePlan(activeMissionId);
-          }
+    const subscription = listen<ApprovalNeededEvent>(
+      "evt://plan/approval_needed",
+      (event) => {
+        if (event.payload.missionId === currentMission.current) {
+          setApprovalGate(event.payload);
+          fetchActivePlan(event.payload.missionId);
         }
-      );
-    }
-    setupApprovalListener().catch(console.warn);
+      },
+    );
     return () => {
-      if (unlisten) unlisten();
+      void subscription.then((stop) => stop()).catch(() => {});
     };
-  }, [activeMissionId, fetchActivePlan]);
+  }, [fetchActivePlan]);
 
-  const handleApproveStep = async (stepId: number, signatureToken: string) => {
-    await invoke<ApproveStepResponse>("cmd_plan_approve_step", {
-      payload: {
-        missionId: activeMissionId,
-        stepId,
-        signatureToken,
-      },
-    });
-    setApprovalGate(null);
-    await fetchActivePlan(activeMissionId);
-  };
-
-  const handleRejectStep = async (stepId: number, reason: string) => {
-    await invoke<RejectStepResponse>("cmd_plan_reject_step", {
-      payload: {
-        missionId: activeMissionId,
-        stepId,
-        reason,
-      },
-    });
-    setApprovalGate(null);
-    await fetchActivePlan(activeMissionId);
+  const decide = async (
+    stepId: number,
+    decision: { signatureToken: string } | { reason: string },
+  ) => {
+    if (running !== null) return;
+    setRunning(activeMissionId);
+    try {
+      const payload = { missionId: activeMissionId, stepId, ...decision };
+      if ("signatureToken" in decision)
+        await invoke<ApproveStepResponse>("cmd_plan_approve_step", { payload });
+      else
+        await invoke<RejectStepResponse>("cmd_plan_reject_step", { payload });
+    } finally {
+      setRunning(null);
+      if (currentMission.current === activeMissionId) setApprovalGate(null);
+      stream.reload();
+    }
   };
 
   const handleToggleHud = async () => {
@@ -381,29 +418,15 @@ export const CockpitView: React.FC = () => {
       setHudActive(active);
     } catch (err) {
       console.warn("cmd_toggle_hud call failed:", err);
-      setHudActive(!hudActive);
     }
   };
 
-  const handleCreateMission = async () => {
-    if (!activeModel) return;
-    try {
-      const createRes = await invoke<CreateMissionResponse>(
-        "cmd_mission_create",
-        {
-          payload: {
-            title: "New Conversation",
-            userGoal: "General assistance",
-            modelId: activeModel.id,
-          },
-        }
-      );
-      setActiveMissionId(createRes.missionId);
-      await loadMissions();
-      inputRef.current?.focus();
-    } catch (err) {
-      console.error("Failed to create mission:", err);
-    }
+  const selectChat = (id: number) => {
+    setActiveMissionId(id);
+    setPrompt("");
+    setSearchQuery("");
+    setNavTab("chat");
+    inputRef.current?.focus({ preventScroll: true });
   };
 
   const handleDeleteMission = async (id: number, e: React.MouseEvent) => {
@@ -412,6 +435,7 @@ export const CockpitView: React.FC = () => {
       await invoke("cmd_mission_delete", { payload: { missionId: id } });
       const remaining = missions.filter((m) => m.id !== id);
       setMissions(remaining);
+      setDeleting(null);
       if (activeMissionId === id) {
         setActiveMissionId(remaining.length > 0 ? remaining[0].id : 0);
       }
@@ -422,13 +446,12 @@ export const CockpitView: React.FC = () => {
 
   const handleSendPrompt = async (textToSend?: string) => {
     const rawPrompt = (textToSend ?? prompt).trim();
-    if (!rawPrompt || isStreaming || !activeModel) return;
+    if (!rawPrompt || isStreaming || !activeModel || blocked) return;
 
     setPrompt("");
-    setIsStreaming(true);
-
+    setCreating(true);
+    let mId = activeMissionId;
     try {
-      let mId = activeMissionId;
       if (!mId || mId === 0) {
         const createRes = await invoke<CreateMissionResponse>(
           "cmd_mission_create",
@@ -441,13 +464,14 @@ export const CockpitView: React.FC = () => {
               userGoal: rawPrompt,
               modelId: activeModel.id,
             },
-          }
+          },
         );
         mId = createRes.missionId;
         setActiveMissionId(mId);
         await loadMissions();
       }
 
+      await stream.begin(mId, rawPrompt);
       await invoke<SendPromptResponse>("cmd_mission_send_prompt", {
         payload: {
           missionId: mId,
@@ -455,39 +479,78 @@ export const CockpitView: React.FC = () => {
         },
       });
     } catch (err) {
-      console.error("Failed to dispatch prompt:", err);
-      setIsStreaming(false);
+      stream.finish(mId, chatError(err));
+      setPrompt(rawPrompt);
+    } finally {
+      setCreating(false);
     }
   };
 
   const filteredMissions = missions.filter(
     (m) =>
       m.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      m.user_goal.toLowerCase().includes(searchQuery.toLowerCase())
+      m.user_goal.toLowerCase().includes(searchQuery.toLowerCase()),
   );
 
   const pendingGateCount =
     activePlan?.steps.filter(
-      (s) => s.riskTier >= 2 && s.approvalStatus === "pending"
+      (s) => s.riskTier >= 2 && s.approvalStatus === "pending",
     ).length ?? (approvalGate ? 1 : 0);
 
   const sidebarItems: SidebarNavItem[] = [
     {
       id: "overview",
-      label: "Command Center",
+      label: "Home",
       icon: LayoutDashboard,
       badge: pendingGateCount > 0 ? pendingGateCount : undefined,
     },
     { id: "chat", label: "Chat", icon: MessageSquare },
     { id: "timeline", label: "Timeline", icon: Clock },
-    { id: "history", label: "Missions", icon: History },
+    { id: "history", label: "History", icon: History },
     { id: "workflows", label: "Workflows", icon: Workflow },
     { id: "apps", label: "Connected Apps", icon: AppWindow },
     { id: "tools", label: "Tools", icon: Wrench },
     { id: "models", label: "Models", icon: Cpu },
-    { id: "systems", label: "Systems", icon: Activity },
+    { id: "systems", label: "System health", icon: Activity },
     { id: "activity", label: "Activity", icon: FileText },
   ];
+
+  const compactNav = navTab === "chat" && !sidebarCollapsed;
+  const visibleItems = compactNav
+    ? [
+        ...sidebarItems.filter(
+          (item) =>
+            more || ["overview", "chat", "apps", "models"].includes(item.id),
+        ),
+        { id: "more", label: more ? "Show less" : "More", icon: Ellipsis },
+      ]
+    : sidebarItems;
+  const pendingStep = activePlan?.steps.find(
+    (step) =>
+      step.riskTier >= 2 &&
+      step.approvalStatus === "pending" &&
+      step.executionStatus === "pending",
+  );
+  const pendingApp = apps?.find((a) => a.appId === pendingStep?.appId);
+  const blocked = Boolean(pendingStep) || running === activeMissionId;
+  const modelPicker = (
+    <ModelPicker
+      disabled={isStreaming}
+      models={models}
+      activeModel={activeModel}
+      onSelect={handleSelectModel}
+      onRefresh={handleRefreshModels}
+      onOpenSettings={() => {
+        setSettingsInitialView("providers");
+        setIsSettingsOpen(true);
+      }}
+      onToggleFavorite={handleToggleFavorite}
+    />
+  );
+  const suggest = (text: string) => {
+    setPrompt(text);
+    inputRef.current?.focus({ preventScroll: true });
+  };
 
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-[var(--bg-app)] font-sans text-[var(--text)] antialiased select-none">
@@ -496,14 +559,16 @@ export const CockpitView: React.FC = () => {
         title="Starship Control"
         version={systemInfo?.version ?? ""}
         statusNode={
-          <HeaderStatus
-            data={headerStatusFor(
-              activeModel,
-              providers,
-              appsReady,
-              healthState,
-            )}
-          />
+          navTab !== "chat" && (
+            <HeaderStatus
+              data={headerStatusFor(
+                activeModel,
+                providers,
+                appsReady,
+                healthState,
+              )}
+            />
+          )
         }
         icon={
           <img
@@ -518,84 +583,139 @@ export const CockpitView: React.FC = () => {
       {/* 1. Shell Body: Collapsible 240px Sidebar + Breadcrumb + Workspace */}
       <div className="flex flex-1 min-h-0 overflow-hidden">
         <Sidebar
-          items={sidebarItems}
+          items={visibleItems}
           activeId={navTab}
-          onSelect={(id) => setNavTab(id as CockpitTab)}
+          onSelect={(id) =>
+            id === "more"
+              ? setMore((value) => !value)
+              : setNavTab(id as CockpitTab)
+          }
           activeWorkspaceId={workspaceId}
           onSelectWorkspace={setWorkspaceId}
           collapsed={sidebarCollapsed}
           onToggleCollapse={() => setSidebarCollapsed((c) => !c)}
-          footer={
-            !sidebarCollapsed ? (
-              <div className="flex items-center justify-between px-1 py-1 text-[12px] text-[var(--text-muted)]">
-                {/* Real health governor state (17.52) — never a hard-coded
-                    "online" label. */}
-                <StatusPill
-                  label={
-                    healthState ? `Health ${healthState}` : "Health unavailable"
-                  }
-                  status={
-                    healthState === "normal"
-                      ? "online"
-                      : healthState === "critical"
-                        ? "alert"
-                        : healthState
-                          ? "warning"
-                          : "idle"
-                  }
+        >
+          {navTab === "chat" && !sidebarCollapsed && (
+            <section
+              aria-label="Recent chats"
+              className="mx-2 flex min-h-0 flex-1 flex-col gap-2 border-t border-border py-3"
+            >
+              <LinearButton
+                size="sm"
+                variant="secondary"
+                disabled={creating}
+                onClick={() => selectChat(0)}
+              >
+                <Plus size={15} />
+                New chat
+              </LinearButton>
+              <label className="flex shrink-0 items-center gap-2 px-2 text-muted">
+                <Search size={14} />
+                <input
+                  aria-label="Search chats"
+                  placeholder="Search chats"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  className="focus-ring min-w-0 flex-1 rounded px-1 py-1.5 text-[13px] text-fg"
                 />
+              </label>
+              <div className="min-h-0 flex-1 overflow-y-auto text-[13px]">
+                {filteredMissions.map((m) => (
+                  <div
+                    key={m.id}
+                    className={
+                      "group mb-1 flex items-center gap-1 rounded-md px-1 " +
+                      (activeMissionId === m.id
+                        ? "bg-surface-2 text-fg"
+                        : "text-muted hover:bg-hover")
+                    }
+                  >
+                    <button
+                      className="focus-ring min-w-0 flex-1 truncate rounded px-1.5 py-2 text-left"
+                      title={m.title}
+                      disabled={creating}
+                      aria-current={m.id === activeMissionId}
+                      onClick={() => selectChat(m.id)}
+                    >
+                      {m.title}
+                    </button>
+                    {deleting === m.id ? (
+                      <>
+                        <button
+                          className="focus-ring text-xs text-red-text"
+                          onClick={(e) => handleDeleteMission(m.id, e)}
+                        >
+                          Delete
+                        </button>
+                        <button
+                          className="focus-ring text-xs"
+                          onClick={() => setDeleting(null)}
+                        >
+                          Cancel
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        className="focus-ring rounded p-1.5 text-muted hover:text-red-text "
+                        aria-label={"Delete chat " + m.title}
+                        disabled={
+                          running === m.id || stream.pending?.id === m.id
+                        }
+                        onClick={() => setDeleting(m.id)}
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    )}
+                  </div>
+                ))}
+                {searchQuery && !filteredMissions.length && (
+                  <p className="px-2 py-1 text-muted">No chats found</p>
+                )}
               </div>
-            ) : (
-              <div className="flex justify-center py-1">
-                <span
-                  className={`size-2 rounded-full ${
-                    healthState === "normal"
-                      ? "bg-[var(--accent-green)]"
-                      : healthState === "critical"
-                        ? "bg-[var(--accent-red)]"
-                        : healthState
-                          ? "bg-[var(--accent-amber)]"
-                          : "bg-[var(--text-faint)]"
-                  }`}
-                  title={
-                    healthState
-                      ? `Health ${healthState}`
-                      : "Health unavailable"
-                  }
-                />
-              </div>
-            )
-          }
-        />
+            </section>
+          )}
+        </Sidebar>
 
         {/* Right Main Column: Breadcrumb Bar + View Content */}
         <div className="flex flex-1 flex-col min-w-0 overflow-hidden">
           <Breadcrumb
-            segments={[
-              {
-                label:
-                  workspaceId === "local" ? "Starship Local" : "Hybrid Cloud",
-                onClick: () => setNavTab("overview"),
-              },
-              { label: TAB_LABELS[navTab] },
-            ]}
+            segments={
+              navTab === "chat"
+                ? [{ label: conversation?.title || "New chat" }]
+                : [
+                    {
+                      label:
+                        workspaceId === "local" ? "This computer" : "Cloud",
+                      onClick: () => setNavTab("overview"),
+                    },
+                    { label: TAB_LABELS[navTab] },
+                  ]
+            }
             actions={
               <div className="flex items-center gap-2">
-                {/* Active Model Picker */}
-                <div className="relative">
-                  <ModelPicker
-                    models={models}
-                    activeModel={activeModel}
-                    onSelect={handleSelectModel}
-                    onRefresh={handleRefreshModels}
-                    onOpenSettings={() => {
-                      setSettingsInitialView("providers");
-                      setIsSettingsOpen(true);
-                    }}
-                    onToggleFavorite={handleToggleFavorite}
-                  />
-                </div>
-
+                {navTab === "chat" ? (
+                  <>
+                    {sidebarCollapsed && (
+                      <LinearButton
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => selectChat(0)}
+                      >
+                        <Plus size={14} />
+                        New chat
+                      </LinearButton>
+                    )}
+                    <LinearButton
+                      variant="secondary"
+                      size="sm"
+                      aria-expanded={showApps}
+                      onClick={() => setShowApps((v) => !v)}
+                    >
+                      <AppWindow size={14} />
+                      Apps
+                    </LinearButton>
+                  </>
+                ) : null}
                 <LinearButton
                   variant="secondary"
                   size="sm"
@@ -603,8 +723,8 @@ export const CockpitView: React.FC = () => {
                     setSettingsInitialView("providers");
                     setIsSettingsOpen(true);
                   }}
-                  aria-label="Model settings and API keys"
-                  title="Model settings and API keys"
+                  aria-label="Settings"
+                  title="Settings"
                 >
                   <Settings className="size-3.5" strokeWidth={1.75} />
                 </LinearButton>
@@ -615,50 +735,55 @@ export const CockpitView: React.FC = () => {
                   onClick={handleToggleHud}
                 >
                   <ExternalLink className="size-3.5" strokeWidth={1.75} />
-                  <span>{hudActive ? "HUD active" : "Launch HUD"}</span>
+                  <span>{hudActive ? "Hide mini view" : "Mini view"}</span>
                 </LinearButton>
               </div>
             }
           />
 
-          {/* First-run checklist (17.53): shown on the default overview
+          {navTab === "overview" && (
+            <div className="min-h-0 flex-1 overflow-y-auto">
+              {/* First-run checklist (17.53): shown on the default overview
               until every step is measured complete or dismissed. */}
-          {navTab === "overview" &&
-            !checklistDismissed &&
-            !firstRunComplete(firstRunFacts) && (
-              <FirstRunChecklist
-                facts={firstRunFacts}
-                onOpenModels={() => setNavTab("models")}
-                onOpenSettings={() => {
-                  setSettingsInitialView("providers");
-                  setIsSettingsOpen(true);
-                }}
-                onOpenApps={() => setNavTab("apps")}
-                onOpenDiagnostics={() => {
-                  setSettingsInitialView("diagnostics");
-                  setIsSettingsOpen(true);
-                }}
-                onDismiss={() => {
-                  setChecklistDismissed(true);
-                  try {
-                    localStorage.setItem("starship.firstRun.dismissed", "1");
-                  } catch {
-                    // Persistence is best-effort; dismissal still applies now.
-                  }
-                }}
-              />
-            )}
+              {navTab === "overview" &&
+                !checklistDismissed &&
+                !firstRunComplete(firstRunFacts) && (
+                  <FirstRunChecklist
+                    facts={firstRunFacts}
+                    onOpenModels={() => setNavTab("models")}
+                    onOpenSettings={() => {
+                      setSettingsInitialView("providers");
+                      setIsSettingsOpen(true);
+                    }}
+                    onOpenApps={() => setNavTab("apps")}
+                    onOpenDiagnostics={() => {
+                      setSettingsInitialView("diagnostics");
+                      setIsSettingsOpen(true);
+                    }}
+                    onDismiss={() => {
+                      setChecklistDismissed(true);
+                      try {
+                        localStorage.setItem(
+                          "starship.firstRun.dismissed",
+                          "1",
+                        );
+                      } catch {
+                        // Persistence is best-effort; dismissal still applies now.
+                      }
+                    }}
+                  />
+                )}
 
-          {/* Active Workspace Canvas */}
-          {navTab === "overview" ? (
-            <CockpitDashboard
-              models={models}
-              missions={missions}
-              activePlan={activePlan}
-              approvalGate={approvalGate}
-              onNavigateTab={setNavTab}
-            />
-          ) : navTab === "timeline" ? (
+              <CockpitDashboard
+                models={models}
+                missions={missions}
+                activePlan={activePlan}
+                approvalGate={approvalGate}
+                onNavigateTab={setNavTab}
+              />
+            </div>
+          )}
+          {navTab === "overview" ? null : navTab === "timeline" ? (
             <div className="flex-1 overflow-y-auto bg-[var(--bg-app)] p-6">
               <div className="mx-auto w-full max-w-5xl">
                 <MissionTimelineView
@@ -706,7 +831,7 @@ export const CockpitView: React.FC = () => {
             <ModelControlView
               activeModelId={activeModel?.id}
               onSelectModel={(selected) => {
-                setActiveModel(selected);
+                void handleSelectModel(selected);
                 setNavTab("chat");
               }}
             />
@@ -715,214 +840,96 @@ export const CockpitView: React.FC = () => {
           ) : navTab === "activity" ? (
             <AuditLogView />
           ) : (
-            /* Chat view with mission drawer + right topology drawer */
-            <div className="flex flex-1 min-h-0 overflow-hidden">
-              <aside className="flex w-[200px] xl:w-[230px] shrink-0 flex-col justify-between border-r border-[var(--border)] bg-[var(--bg-surface)] p-3 select-none">
-                <div className="space-y-3">
-                  <LinearButton
-                    variant="secondary"
-                    size="md"
-                    onClick={handleCreateMission}
-                    className="w-full"
-                  >
-                    <Plus className="size-4" strokeWidth={1.75} />
-                    <span>New mission</span>
-                  </LinearButton>
-
-                  <div className="relative">
-                    <Search
-                      className="absolute left-2.5 top-2.5 size-3.5 text-[var(--text-muted)]"
-                      strokeWidth={1.75}
+            <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
+              <main className="flex min-h-0 min-w-0 flex-1 flex-col bg-surface">
+                <ChatCanvas
+                  key={activeMissionId}
+                  missionId={activeMissionId}
+                  stream={stream}
+                  onSelectSuggestion={suggest}
+                >
+                  {pendingStep && (
+                    <ActionApprovalCard
+                      key={pendingStep.stepId}
+                      missionId={activeMissionId}
+                      step={pendingStep}
+                      isExecuting={running !== null}
+                      onApprove={(stepId, signatureToken) =>
+                        decide(stepId, { signatureToken })
+                      }
+                      needsTrust={
+                        pendingApp?.classification === "binary_only" &&
+                        !pendingApp.trusted
+                      }
+                      onShowApps={() => setShowApps(true)}
+                      onReject={(stepId, reason) => decide(stepId, { reason })}
                     />
-                    <input
-                      type="text"
-                      value={searchQuery}
-                      onChange={(e) => setSearchQuery(e.target.value)}
-                      placeholder="Search missions..."
-                      className="w-full rounded-[6px] border border-[var(--border)] bg-[var(--bg-surface-2)] py-1.5 pl-8 pr-3 text-[12px] text-[var(--text)] placeholder:text-[var(--text-faint)] focus-ring focus:border-[var(--border-strong)]"
-                    />
-                  </div>
-
-                  <div className="max-h-[calc(100vh-260px)] space-y-1 overflow-y-auto">
-                    {filteredMissions.length === 0 ? (
-                      <div className="py-6 text-center text-[12px] text-[var(--text-muted)]">
-                        No missions yet
-                      </div>
-                    ) : (
-                      filteredMissions.map((m) => (
-                        <div
-                          key={m.id}
-                          onClick={() => setActiveMissionId(m.id)}
-                          className={`group flex cursor-pointer items-center justify-between rounded-[6px] px-2.5 py-2 text-[12px] transition-colors duration-150 ${
-                            activeMissionId === m.id
-                              ? "bg-[var(--bg-surface-2)] text-[var(--text)] font-medium border border-[var(--border)]"
-                              : "text-[var(--text-muted)] hover:bg-[var(--bg-surface-2)] hover:text-[var(--text)] border border-transparent"
-                          }`}
-                        >
-                          <div className="flex items-center gap-2 truncate">
-                            <MessageSquare
-                              className="size-3.5 shrink-0 text-[var(--text-muted)]"
-                              strokeWidth={1.75}
-                            />
-                            <span className="truncate font-medium">
-                              {m.title || "Untitled mission"}
-                            </span>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={(e) => handleDeleteMission(m.id, e)}
-                            title="Delete mission"
-                            className="rounded-[4px] p-1 text-[var(--text-muted)] opacity-0 transition-opacity duration-150 hover:text-[var(--accent-red)] group-hover:opacity-100 focus-ring cursor-pointer"
-                          >
-                            <Trash2 className="size-3.5" strokeWidth={1.75} />
-                          </button>
-                        </div>
-                      ))
-                    )}
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-between border-t border-[var(--border)] pt-3 text-[12px] text-[var(--text-muted)]">
-                  <span className="flex items-center gap-2">
-                    <span
-                      className={`size-1.5 rounded-full ${
-                        appsReady === null
-                          ? "bg-[var(--text-faint)]"
-                          : appsReady > 0
-                            ? "bg-[var(--accent-green)]"
-                            : "bg-[var(--accent-amber)]"
-                      }`}
-                    />
-                    <span>
-                      {appsReady === null
-                        ? "Checking apps…"
-                        : appsReady > 0
-                          ? `${appsReady} app${appsReady === 1 ? "" : "s"} ready`
-                          : "No apps ready"}
-                    </span>
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setNavTab("apps")}
-                    className="text-[12px] text-[var(--text-muted)] underline hover:text-[var(--text)] focus-ring cursor-pointer"
-                  >
-                    View apps
-                  </button>
-                </div>
-              </aside>
-
-              <main className="flex min-w-0 flex-1 flex-col justify-between overflow-hidden bg-[var(--bg-app)]">
-                <div className="mx-auto flex w-full min-w-0 max-w-4xl flex-1 flex-col overflow-y-auto p-4">
-                  {(() => {
-                    const pendingStep =
-                      activePlan?.steps.find(
-                        (s) => s.riskTier >= 2 && s.approvalStatus === "pending"
-                      ) ??
-                      (approvalGate
-                        ? {
-                            stepId: approvalGate.stepId,
-                            stepIndex: 0,
-                            appId: approvalGate.appId,
-                            toolName: approvalGate.actionTitle,
-                            riskTier: approvalGate.riskTier,
-                            approvalStatus: "pending" as const,
-                            executionStatus: "pending" as const,
-                            diffSummary: approvalGate.diffSummary,
-                            arguments: {},
-                            signatureToken: approvalGate.signatureToken,
-                          }
-                        : null);
-
-                    if (!pendingStep) return null;
-                    return (
-                      <div className="mb-4">
-                        <ActionApprovalCard
-                          missionId={activeMissionId}
-                          step={pendingStep}
-                          planTitle={activePlan?.title}
-                          onApprove={handleApproveStep}
-                          onReject={handleRejectStep}
-                        />
-                      </div>
-                    );
-                  })()}
-
-                  <ChatCanvas
-                    missionId={activeMissionId}
-                    isStreaming={isStreaming}
-                    onStreamFinished={() => setIsStreaming(false)}
-                    onSelectSuggestion={(selectedPrompt) =>
-                      handleSendPrompt(selectedPrompt)
-                    }
-                    onNavigateTab={(tab) => setNavTab(tab as CockpitTab)}
-                  />
-                </div>
-
-                <div className="mx-auto w-full min-w-0 max-w-4xl p-4">
-                  <div className="relative flex items-center gap-2 rounded-[8px] border border-[var(--border)] bg-[var(--bg-surface)] p-2 transition-colors duration-150 focus-within:border-[var(--accent-blue)] min-w-0">
-                    <input
+                  )}
+                </ChatCanvas>
+                <div className="mx-auto w-full max-w-[808px] shrink-0 px-6 pt-2 pb-5">
+                  <div className="rounded-xl border border-border-strong bg-surface-2 p-2 focus-within:border-primary-text">
+                    <textarea
                       ref={inputRef}
-                      type="text"
+                      aria-label="Message"
+                      rows={1}
                       value={prompt}
-                      disabled={isStreaming || !activeModel}
                       onChange={(e) => setPrompt(e.target.value)}
                       onKeyDown={(e) => {
-                        if (e.key === "Enter" && !e.shiftKey) {
+                        if (
+                          e.key === "Enter" &&
+                          !e.shiftKey &&
+                          !e.nativeEvent.isComposing
+                        ) {
                           e.preventDefault();
-                          handleSendPrompt();
+                          void handleSendPrompt();
                         }
                       }}
                       placeholder={
-                        isStreaming
-                          ? "Thinking and coordinating agents..."
-                          : "Type instructions or coordinate sub-apps..."
+                        !activeModel
+                          ? "Choose a model below"
+                          : blocked
+                            ? "Review the action above"
+                            : "Ask a question or tell me what to do…"
                       }
-                      className="min-w-0 flex-1 bg-transparent px-3 text-[13px] font-medium text-[var(--text)] placeholder:text-[var(--text-faint)] focus:outline-none disabled:opacity-50"
+                      className="focus-ring block max-h-[20vh] min-h-11 w-full resize-none rounded-md px-2 py-2 text-[14px] leading-5 text-fg placeholder:text-muted"
                     />
-
-                    <div className="flex items-center gap-2 shrink-0">
-                      {activeModel && (
-                        <span
-                          className={`hidden font-mono text-[11px] tabular-nums sm:inline ${
-                            prompt.length / 4 >
-                            activeModel.context_window * 9 / 10
-                              ? "text-[var(--accent-amber)]"
-                              : "text-[var(--text-faint)]"
-                          }`}
-                          title="Estimated tokens for this prompt vs the selected model context window"
-                        >
-                          ~{Math.ceil(prompt.length / 4)}/
-                          {Math.round(activeModel.context_window / 1000)}k tok
-                        </span>
-                      )}
-                      <span className="quiet-chip tabular font-medium hidden sm:inline-flex">
-                        {activeModel ? (
-                          activeModel.name
-                        ) : (
-                          <button
-                            type="button"
-                            className="text-[var(--accent-blue)] cursor-pointer"
-                            onClick={() => setNavTab("models")}
-                          >
-                            Choose a model
-                          </button>
-                        )}
-                      </span>
-                      <LinearButton
-                        variant="primary"
-                        size="md"
-                        disabled={isStreaming || !activeModel || !prompt.trim()}
-                        onClick={() => handleSendPrompt()}
+                    <div className="mt-1 flex min-w-0 items-center gap-1">
+                      <button
+                        className="focus-ring rounded-md p-2 text-muted hover:bg-hover hover:text-fg"
+                        aria-label="Show connected apps"
+                        aria-expanded={showApps}
+                        title="Connected apps"
+                        onClick={() => setShowApps((v) => !v)}
                       >
-                        <Send className="size-3.5" strokeWidth={2} />
-                        <span>{isStreaming ? "Thinking" : "Send"}</span>
-                      </LinearButton>
+                        <Plus size={16} />
+                      </button>
+                      {modelPicker}
+                      <button
+                        aria-label="Send message"
+                        title="Send message"
+                        disabled={
+                          isStreaming ||
+                          blocked ||
+                          !activeModel ||
+                          !prompt.trim()
+                        }
+                        onClick={() => handleSendPrompt()}
+                        className="focus-ring ml-auto shrink-0 rounded-lg bg-primary p-2 text-primary-fg hover:bg-primary-hover disabled:bg-track disabled:text-muted"
+                      >
+                        <ArrowUp size={16} />
+                      </button>
                     </div>
                   </div>
                 </div>
               </main>
-
-              <AppTopologyDrawer />
+              {showApps && (
+                <AppTopologyView
+                  compact
+                  onChange={setApps}
+                  onClose={() => setShowApps(false)}
+                  onSuggest={suggest}
+                />
+              )}
             </div>
           )}
         </div>
@@ -930,7 +937,16 @@ export const CockpitView: React.FC = () => {
 
       <ModelSettingsModal
         isOpen={isSettingsOpen}
-        onClose={() => setIsSettingsOpen(false)}
+        onClose={() => {
+          setIsSettingsOpen(false);
+          void invoke<ModelRecord[]>("cmd_list_models")
+            .then((rows) => {
+              setModels(rows);
+              if (!activeMissionId && !activeModel)
+                setActiveModel(rows.find(isUsableModel) ?? null);
+            })
+            .catch(() => {});
+        }}
         initialView={settingsInitialView}
       />
     </div>
