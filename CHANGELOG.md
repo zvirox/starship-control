@@ -22,6 +22,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Documentation drift:** reconciled `PLAN.md` / `GAP-CLOSURE-PLAN.md` status lines, phase DoD wording and Appendix D checkboxes with the verified codebase; refreshed `9.1`/`9.3` evidence, added the missing `9.2`/`9.4`/`9.5` evidence files, and updated version/branch references in `AUDIT.md` and `docs/release-audit.md`.
 
+## [0.1.0-beta.9] - 2026-12-13
+
+### Fixed
+
+- Long replies stay visible while Chat keeps the message box in place. Scrolling up pauses automatic scrolling until you return to the latest reply.
+- Chat sends available app actions to compatible models and matches results to the right request. Each change needs approval, and a previous approval cannot be reused.
+- Chat and Connected Apps show only the five supported integrations found on your computer. Unrelated Flatpak apps and outdated entries no longer appear.
+
+### Changed
+
+- Search recent conversations in the sidebar, choose a model beside the message box, and open the Apps panel when needed.
+- Ask Chat to open a supported app or record your screen for a set time with Screen Studio Pro. Allow Starship to open closed apps in Connected Apps first. Keep Starship open until recording stops. Easy Edits Pro still requires manual import.
+
 ## [0.1.0-beta.8] - 2026-12-13
 
 ### Fixed
