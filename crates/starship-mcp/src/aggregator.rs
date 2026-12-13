@@ -51,6 +51,22 @@ impl ToolAggregator {
             AggregatedTool {
                 app_id: "eep".to_string(),
                 app_name: "Easy Edits Pro".to_string(),
+                name: "eep.timeline.import_media".to_string(),
+                description: "Imports a local video or audio file into the active Easy Edits Pro project and appends it to the timeline."
+                    .to_string(),
+                risk_tier: 2,
+                parameters: serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "Absolute path to video or audio file" },
+                        "addToTimeline": { "type": "boolean", "default": true }
+                    },
+                    "required": ["path"]
+                }),
+            },
+            AggregatedTool {
+                app_id: "eep".to_string(),
+                app_name: "Easy Edits Pro".to_string(),
                 name: "eep.timeline.cut_interval".to_string(),
                 description: "Performs a precision ripple cut between two timestamps on the active timeline."
                     .to_string(),
@@ -85,7 +101,7 @@ impl ToolAggregator {
                 name: "eep.export.render_video".to_string(),
                 description: "Renders the current project timeline to an output MP4 or MKV container."
                     .to_string(),
-                risk_tier: 1,
+                risk_tier: 2,
                 parameters: serde_json::json!({
                     "type": "object",
                     "properties": {
@@ -180,15 +196,41 @@ impl ToolAggregator {
                 app_id: "nwp".to_string(),
                 app_name: "Net Watch Pro".to_string(),
                 name: "nwp.network.capture_packets".to_string(),
-                description: "Captures live network packets via eBPF probe for traffic latency analysis."
+                description: "Samples live eBPF connection flows and byte counters from netwatchd over the requested duration."
                     .to_string(),
                 risk_tier: 1,
                 parameters: serde_json::json!({
                     "type": "object",
                     "properties": {
-                        "durationSeconds": { "type": "integer", "default": 10 },
+                        "durationSeconds": { "type": "integer", "default": 3 },
                         "interface": { "type": "string", "default": "any" }
                     }
+                }),
+            },
+            AggregatedTool {
+                app_id: "nwp".to_string(),
+                app_name: "Net Watch Pro".to_string(),
+                name: "network.query_top_talkers".to_string(),
+                description: "Queries real top bandwidth-consuming applications from netwatchd."
+                    .to_string(),
+                risk_tier: 1,
+                parameters: serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "limit": { "type": "integer", "default": 5 }
+                    }
+                }),
+            },
+            AggregatedTool {
+                app_id: "nwp".to_string(),
+                app_name: "Net Watch Pro".to_string(),
+                name: "network.audit_connections".to_string(),
+                description: "Audits active live sockets and recent daemon telemetry from netwatchd."
+                    .to_string(),
+                risk_tier: 1,
+                parameters: serde_json::json!({
+                    "type": "object",
+                    "properties": {}
                 }),
             },
 
