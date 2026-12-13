@@ -20,9 +20,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Fixed a beta.7 startup loop that repeatedly opened and closed bridge apps. Discovery now checks metadata and existing sockets without starting apps, and reading a manifest no longer triggers another scan.
-
 - **Documentation drift:** reconciled `PLAN.md` / `GAP-CLOSURE-PLAN.md` status lines, phase DoD wording and Appendix D checkboxes with the verified codebase; refreshed `9.1`/`9.3` evidence, added the missing `9.2`/`9.4`/`9.5` evidence files, and updated version/branch references in `AUDIT.md` and `docs/release-audit.md`.
+
+## [0.1.0-beta.8] - 2026-12-13
+
+### Fixed
+
+- Fixed a beta.7 startup loop that repeatedly opened and closed Easy Edits Pro, Screen Studio Pro, Audio Labs Pro, Net Watch Pro, and Agentic Tuneup Pro. Startup, rescans, and diagnostics now check metadata and existing bridge sockets without launching apps. Reading a manifest no longer triggers another scan.
+- Closed apps now appear offline until a live bridge responds. You can still launch a trusted app from the cockpit.
 
 ## [0.1.0-beta.7] - 2026-12-12
 
