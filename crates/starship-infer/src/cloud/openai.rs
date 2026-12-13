@@ -61,6 +61,10 @@ struct OpenAiChatPayload<'a> {
     temperature: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     max_tokens: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning_effort: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning: Option<serde_json::Value>,
 }
 
 fn wire_messages(req: &ChatRequest) -> Vec<serde_json::Value> {
@@ -115,6 +119,7 @@ struct OpenAiChoice {
 struct OpenAiDelta {
     content: Option<String>,
     reasoning_content: Option<String>,
+    reasoning: Option<String>,
     tool_calls: Option<Vec<OpenAiToolCallDelta>>,
 }
 
@@ -197,6 +202,30 @@ impl InferenceEngine for OpenAiClient {
             headers.insert("X-Title", value);
         }
 
+        let effort = req
+            .reasoning_effort
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty() && *v != "auto");
+        let is_openrouter = self.provider_type == "cloud_openrouter";
+        let reasoning_effort =
+            if !is_openrouter && matches!(effort, Some("low" | "medium" | "high")) {
+                effort
+            } else {
+                None
+            };
+        let reasoning = if is_openrouter {
+            match effort {
+                Some("off") => Some(serde_json::json!({ "enabled": false })),
+                Some(lvl @ ("low" | "medium" | "high")) => {
+                    Some(serde_json::json!({ "effort": lvl }))
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+
         let payload = OpenAiChatPayload {
             model: &self.model_id,
             messages: wire_messages(&req),
@@ -208,6 +237,8 @@ impl InferenceEngine for OpenAiClient {
             stream: true,
             temperature: req.temperature,
             max_tokens: req.max_tokens,
+            reasoning_effort,
+            reasoning,
         };
 
         let response = self
@@ -283,7 +314,7 @@ impl InferenceEngine for OpenAiClient {
                                 choice.map_or((String::new(), None, None, Vec::new()), |c| {
                                     (
                                         c.delta.content.unwrap_or_default(),
-                                        c.delta.reasoning_content,
+                                        c.delta.reasoning_content.or(c.delta.reasoning),
                                         c.finish_reason,
                                         c.delta.tool_calls.unwrap_or_default(),
                                     )
@@ -386,6 +417,7 @@ mod tests {
                 parameters: serde_json::json!({"type":"object"}),
             }],
             grammar: None,
+            reasoning_effort: None,
             stream: true,
         };
         let mut stream = client.stream_chat(request).await.expect("stream");
@@ -454,6 +486,7 @@ fn tool_results_follow_the_originating_call() {
         temperature: None,
         max_tokens: None,
         grammar: None,
+        reasoning_effort: None,
         stream: true,
     });
     assert_eq!(rows.len(), 3);

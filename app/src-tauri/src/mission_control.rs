@@ -360,10 +360,23 @@ impl MissionControl {
 /// step against the catalog it was started with, so an unknown tool fails
 /// before any transport is touched.
 fn live_catalog() -> HashSet<String> {
-    ToolAggregator::get_curated_ecosystem_tools()
+    let mut set: HashSet<String> = ToolAggregator::get_curated_ecosystem_tools()
         .into_iter()
         .map(|tool| tool.name)
-        .collect()
+        .collect();
+    for extra in [
+        "ssp.capture.status",
+        "starship.record_for",
+        "starship.open_app",
+        "eep.open_app",
+        "ssp.open_app",
+        "alp.open_app",
+        "nwp.open_app",
+        "atp.open_app",
+    ] {
+        set.insert(extra.to_string());
+    }
+    set
 }
 
 /// Builds runner steps from the persisted plan steps, restoring the DAG edges

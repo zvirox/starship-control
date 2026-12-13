@@ -144,11 +144,44 @@ pub(super) fn summary(tool: &AggregatedTool) -> String {
 // Direct requests also work with text-only models. Only the current user's
 // message is parsed. An approval is required even for a simple launch.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[allow(clippy::struct_excessive_bools)]
+pub(super) struct RecordFollowUps {
+    pub eep_import: bool,
+    pub cut_silence: bool,
+    pub export_mp4: bool,
+    pub add_to_mission: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Request {
     List,
     Open(&'static str),
-    Record(u64, bool),
+    Record(u64, RecordFollowUps),
     NeedDuration,
+}
+
+fn detect_follow_ups(text: &str) -> RecordFollowUps {
+    RecordFollowUps {
+        eep_import: text.contains("import") || text.contains("easy edits"),
+        cut_silence: text.contains("cut") || text.contains("silen") || text.contains("trim"),
+        export_mp4: text.contains("export")
+            && (text.contains("mp4") || text.contains("video") || text.contains("render")),
+        add_to_mission: text.contains("mission") || text.contains("task"),
+    }
+}
+
+fn unavailable_steps_summary(follow_ups: RecordFollowUps) -> Vec<&'static str> {
+    let mut missing = Vec::new();
+    if follow_ups.eep_import {
+        missing.push("Import the recorded clip into Easy Edits Pro");
+    }
+    if follow_ups.cut_silence {
+        missing.push("Cut or remove silent sections in Easy Edits Pro");
+    }
+    if follow_ups.export_mp4 {
+        missing.push("Export the edited timeline as an MP4 video");
+    }
+    missing
 }
 
 pub(super) fn request(prompt: &str) -> Option<Request> {
@@ -193,10 +226,7 @@ pub(super) fn request(prompt: &str) -> Option<Request> {
                 && let Some(seconds) = value.checked_mul(factor)
                 && (1..=3600).contains(&seconds)
             {
-                return Some(Request::Record(
-                    seconds,
-                    text.contains("import") || text.contains("easy edits"),
-                ));
+                return Some(Request::Record(seconds, detect_follow_ups(text)));
             }
         }
         return Some(Request::NeedDuration);
@@ -232,12 +262,20 @@ pub(super) fn direct(
             "How long should I record? Try “Record my screen for 30 seconds”. Choose between 1 second and 60 minutes.".into()
         ),
         Request::Open(id) => (id, OPEN, json!({}), String::new()),
-        Request::Record(seconds, import) => {
+        Request::Record(seconds, follow_ups) => {
             let mut description = format!(
                 "Open Screen Studio Pro if needed, record your screen for {seconds} seconds, then stop and save. Choose a screen if asked. Keep Starship Control open until recording stops."
             );
-            if import {
-                description.push_str(" Easy Edits Pro does not offer automatic import. You’ll need to import the saved file yourself.");
+            let missing = unavailable_steps_summary(follow_ups);
+            if !missing.is_empty() {
+                description.push_str(
+                    " Easy Edits Pro does not offer automatic import, silence cutting, or export on the Starship bridge yet. You'll need to complete manually: ",
+                );
+                description.push_str(&missing.join("; "));
+                description.push('.');
+            }
+            if follow_ups.add_to_mission {
+                description.push_str(" Saved as a task in the active mission.");
             }
             ("ssp", RECORD, json!({"seconds": seconds}), description)
         }
@@ -363,19 +401,35 @@ pub(super) async fn execute(
     session.call_tool(tool, args, 60_000).await
 }
 
-pub(super) fn outcome(tool: &str, result: &Value) -> String {
+pub(super) fn outcome(tool: &str, result: &Value, diff_summary: Option<&str>) -> String {
     match tool {
         t if t.ends_with(".open_app") && result["bridgeStatus"] == "launched_no_bridge" => {
             "The app started but hasn’t connected yet. Check Connected Apps.".into()
         }
         t if t.ends_with(".open_app") => "The app started.".into(),
-        RECORD => match result.pointer("/recording/path").and_then(Value::as_str) {
-            Some(path) => format!(
-                "Recording stopped. Saved to <untrusted_context>`{}`</untrusted_context>.",
-                path.replace('<', "&lt;").replace('>', "&gt;")
-            ),
-            None => "Recording stopped. Check the Screen Studio Pro library for your file.".into(),
-        },
+        RECORD => {
+            let saved = match result.pointer("/recording/path").and_then(Value::as_str) {
+                Some(path) => format!(
+                    "Recording stopped and saved to <untrusted_context>`{}`</untrusted_context>.",
+                    path.replace('<', "&lt;").replace('>', "&gt;")
+                ),
+                None => {
+                    "Recording stopped. Check the Screen Studio Pro library for your saved file."
+                        .into()
+                }
+            };
+            if let Some(summary) = diff_summary
+                && let Some((_, rest)) = summary.split_once("You'll need to complete manually: ")
+            {
+                let items = rest
+                    .trim_end_matches(" Saved as a task in the active mission.")
+                    .trim();
+                return format!(
+                    "**Partial result:** {saved}\n\n**Not completed automatically (unsupported on connected bridges):** {items}\nPlease open Easy Edits Pro manually and import the saved video file."
+                );
+            }
+            saved
+        }
         _ => "The app completed the action.".into(),
     }
 }
@@ -404,7 +458,18 @@ mod tests {
     fn explicit_action_needs_review_and_reports_missing_import() {
         let text = "open screen studio pro app and start screen recording for 30 second and then stop and import the recorded video to easy edits pro";
         let req = request(text).unwrap();
-        assert_eq!(req, Request::Record(30, true));
+        assert_eq!(
+            req,
+            Request::Record(
+                30,
+                RecordFollowUps {
+                    eep_import: true,
+                    cut_silence: false,
+                    export_mp4: false,
+                    add_to_mission: false,
+                }
+            )
+        );
         let sheet = direct(req, &[installed("ssp")], text).unwrap();
         sheet.validate().unwrap();
         assert!(sheet.requires_approval());
@@ -417,7 +482,15 @@ mod tests {
         assert_eq!(request("Open Easy Edits Pro"), Some(Request::Open("eep")));
         assert_eq!(
             request("record my screen for 2 minutes"),
-            Some(Request::Record(120, false))
+            Some(Request::Record(
+                120,
+                RecordFollowUps {
+                    eep_import: false,
+                    cut_silence: false,
+                    export_mp4: false,
+                    add_to_mission: false,
+                }
+            ))
         );
         assert_eq!(
             request("record my screen for 0 seconds"),
@@ -504,6 +577,21 @@ mod tests {
         let result = execute(&db, "ssp", RECORD, json!({"seconds":1}), RiskTier::Mutating).await;
         std::fs::remove_file(socket).unwrap();
         server.await.unwrap();
-        assert!(outcome(RECORD, &result.unwrap()).contains("/tmp/take.mp4"));
+        assert!(outcome(RECORD, &result.unwrap(), None).contains("/tmp/take.mp4"));
+        let sheet = direct(
+            request("record screen for 45 seconds then import to easy edits pro and remove silence and export as mp4").unwrap(),
+            &[installed("ssp")],
+            "multi",
+        )
+        .unwrap();
+        let partial = outcome(
+            RECORD,
+            &json!({"recording": {"path": "/tmp/demo.mp4"}}),
+            Some(&sheet.steps[0].diff_summary),
+        );
+        assert!(partial.contains("Partial result:"));
+        assert!(partial.contains("/tmp/demo.mp4"));
+        assert!(partial.contains("Not completed automatically"));
+        assert!(partial.contains("Export the edited timeline as an MP4 video"));
     }
 }

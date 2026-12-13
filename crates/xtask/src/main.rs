@@ -223,6 +223,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 max_tokens: Some(1),
                 tools: vec![],
                 grammar: None,
+                reasoning_effort: None,
                 stream: true,
             };
             let mut stream = InferDispatcher::dispatch_stream(
@@ -380,6 +381,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             max_tokens: Some(1024),
             tools: vec![],
             grammar: Some(TASKSHEET_GBNF_GRAMMAR.to_string()),
+            reasoning_effort: None,
             stream: true,
         };
 

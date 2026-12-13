@@ -20,6 +20,7 @@ import { SanitizedMarkdown } from "../common/SanitizedMarkdown";
 import type {
   MissionMessageRecord,
   TokenStreamEvent,
+  ThoughtStreamEvent,
   StreamFinishedEvent,
   StreamErrorEvent,
 } from "../../types/ipc";
@@ -37,6 +38,7 @@ export function useChatStream() {
   );
   const [completed, setCompleted] = useState<StreamFinishedEvent | null>(null);
   const [reply, setReply] = useState("");
+  const [thought, setThought] = useState("");
   const [error, setError] = useState<{ id: number; text: string } | null>(null);
   const [revision, refresh] = useState(0);
   const current = useRef<number | null>(null);
@@ -47,6 +49,7 @@ export function useChatStream() {
       current.current = null;
       setPending(null);
       setReply("");
+      setThought("");
       setError(message ? { id, text: message } : null);
       reload();
     },
@@ -59,6 +62,10 @@ export function useChatStream() {
       listen<TokenStreamEvent>("evt://token/stream", ({ payload }) => {
         if (matches(payload.missionId))
           setReply((prev) => prev + payload.chunk);
+      }),
+      listen<ThoughtStreamEvent>("evt://thought/stream", ({ payload }) => {
+        if (matches(payload.missionId))
+          setThought((prev) => prev + payload.thoughtChunk);
       }),
       listen<StreamFinishedEvent>("evt://stream/finished", ({ payload }) => {
         if (matches(payload.missionId)) {
@@ -84,9 +91,10 @@ export function useChatStream() {
     setCompleted(null);
     setPending({ id, text });
     setReply("");
+    setThought("");
     setError(null);
   };
-  return { pending, completed, reply, error, revision, reload, begin, finish };
+  return { pending, completed, reply, thought, error, revision, reload, begin, finish };
 }
 
 function CopyReply({ text }: { text: string }) {
@@ -117,6 +125,7 @@ interface ChatCanvasProps {
   missionId: number;
   stream: ReturnType<typeof useChatStream>;
   onSelectSuggestion: (text: string) => void;
+  onMessagesLoaded?: (messages: MissionMessageRecord[]) => void;
   children?: ReactNode;
 }
 
@@ -124,6 +133,7 @@ export function ChatCanvas({
   missionId,
   stream,
   onSelectSuggestion,
+  onMessagesLoaded,
   children,
 }: ChatCanvasProps) {
   const [messages, setMessages] = useState<MissionMessageRecord[]>([]);
@@ -147,9 +157,9 @@ export function ChatCanvas({
       })
         .then((rows) => {
           if (!stale) {
-            setMessages(
-              rows.filter((m) => m.role !== "tool" && m.content.trim()),
-            );
+            const visible = rows.filter((m) => m.role !== "tool" && m.content.trim());
+            setMessages(visible);
+            onMessagesLoaded?.(rows);
             setLoadError("");
           }
         })
@@ -251,6 +261,16 @@ export function ChatCanvas({
               </p>
             ) : (
               <article key={m.id} className="min-w-0">
+                {m.thought_process && m.thought_process.trim() && (
+                  <details className="mb-2 rounded-lg border border-border bg-surface-2 px-3 py-2 text-[12px] text-muted">
+                    <summary className="cursor-pointer select-none font-medium text-fg">
+                      Reasoning trace
+                    </summary>
+                    <div className="mt-2 whitespace-pre-wrap font-mono text-[12px] leading-5">
+                      {m.thought_process}
+                    </div>
+                  </details>
+                )}
                 <SanitizedMarkdown content={m.content} />
                 <CopyReply text={m.content} />
               </article>
@@ -261,15 +281,42 @@ export function ChatCanvas({
               {pending.text}
             </p>
           )}
-          {pending &&
-            (stream.reply ? (
-              <SanitizedMarkdown content={stream.reply} />
-            ) : (
-              <p role="status" className="text-muted">
-                Thinking…
-              </p>
-            ))}
-          {completed && <SanitizedMarkdown content={completed.content} />}
+          {pending && (
+            <div className="space-y-2">
+              {stream.thought && (
+                <details open className="rounded-lg border border-border bg-surface-2 px-3 py-2 text-[12px] text-muted">
+                  <summary className="cursor-pointer select-none font-medium text-fg">
+                    Reasoning…
+                  </summary>
+                  <div className="mt-2 whitespace-pre-wrap font-mono text-[12px] leading-5">
+                    {stream.thought}
+                  </div>
+                </details>
+              )}
+              {stream.reply ? (
+                <SanitizedMarkdown content={stream.reply} />
+              ) : !stream.thought ? (
+                <p role="status" className="text-muted">
+                  Thinking…
+                </p>
+              ) : null}
+            </div>
+          )}
+          {completed && (
+            <div className="space-y-2">
+              {completed.thought && completed.thought.trim() && (
+                <details className="rounded-lg border border-border bg-surface-2 px-3 py-2 text-[12px] text-muted">
+                  <summary className="cursor-pointer select-none font-medium text-fg">
+                    Reasoning trace
+                  </summary>
+                  <div className="mt-2 whitespace-pre-wrap font-mono text-[12px] leading-5">
+                    {completed.thought}
+                  </div>
+                </details>
+              )}
+              <SanitizedMarkdown content={completed.content} />
+            </div>
+          )}
           {error && (
             <p role="alert" className="text-red-text">
               {error}

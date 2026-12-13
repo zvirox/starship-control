@@ -19,6 +19,9 @@ import {
   History,
   Trash2,
   Activity,
+  Copy,
+  Download,
+  Brain,
 } from "lucide-react";
 import {
   TitleBar,
@@ -68,6 +71,10 @@ import type {
   HealthSnapshotResponse,
   HealthStateChangedEvent,
   ListAppsResponse,
+  MissionMessageRecord,
+  ReasoningEffort,
+  ExportChatMarkdownResponse,
+  MissionTaskCreatedEvent,
 } from "../../types/ipc";
 
 type CockpitTab =
@@ -121,6 +128,10 @@ export const CockpitView: React.FC = () => {
   const [creating, setCreating] = useState(false);
   const [more, setMore] = useState(false);
   const [showApps, setShowApps] = useState(false);
+  const [chatMessages, setChatMessages] = useState<MissionMessageRecord[]>([]);
+  const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>("auto");
+  const [chatExportNotice, setChatExportNotice] = useState("");
+  const [taskNotice, setTaskNotice] = useState<MissionTaskCreatedEvent | null>(null);
   const [running, setRunning] = useState<number | null>(null);
   const [deleting, setDeleting] = useState<number | null>(null);
   const isStreaming = creating || stream.pending !== null;
@@ -388,10 +399,18 @@ export const CockpitView: React.FC = () => {
         }
       },
     );
+    const taskSub = listen<MissionTaskCreatedEvent>(
+      "evt://mission/task_created",
+      (event) => {
+        setTaskNotice(event.payload);
+        void loadMissions();
+      },
+    );
     return () => {
       void subscription.then((stop) => stop()).catch(() => {});
+      void taskSub.then((stop) => stop()).catch(() => {});
     };
-  }, [fetchActivePlan]);
+  }, [fetchActivePlan, loadMissions]);
 
   const decide = async (
     stepId: number,
@@ -476,6 +495,7 @@ export const CockpitView: React.FC = () => {
         payload: {
           missionId: mId,
           prompt: rawPrompt,
+          reasoningEffort,
         },
       });
     } catch (err) {
@@ -547,6 +567,42 @@ export const CockpitView: React.FC = () => {
       onToggleFavorite={handleToggleFavorite}
     />
   );
+  const handleExportChat = async (copyOnly: boolean) => {
+    if (!activeMissionId) return;
+    try {
+      const res = await invoke<ExportChatMarkdownResponse>(
+        "cmd_mission_export_markdown",
+        {
+          payload: { missionId: activeMissionId, reasoningEffort },
+        },
+      );
+      if (copyOnly) {
+        await navigator.clipboard.writeText(res.markdown);
+        setChatExportNotice("Copied .md");
+      } else {
+        setChatExportNotice(`Saved ${res.fileName}`);
+      }
+      setTimeout(() => setChatExportNotice(""), 3200);
+    } catch (err) {
+      setChatExportNotice(chatError(err));
+      setTimeout(() => setChatExportNotice(""), 3500);
+    }
+  };
+
+  const estimatedContextTokens =
+    chatMessages.reduce((acc, m) => acc + Math.floor(m.content.length / 4), 0) +
+    Math.floor(prompt.length / 4);
+  const contextLimit =
+    activeModel?.context_window && activeModel.context_window > 0
+      ? activeModel.context_window
+      : 8192;
+  const contextPct = Math.min(
+    100,
+    Math.round((estimatedContextTokens / contextLimit) * 100),
+  );
+  const formatCompactTokens = (count: number) =>
+    count >= 1000 ? `${(count / 1000).toFixed(1)}k` : String(count);
+
   const suggest = (text: string) => {
     setPrompt(text);
     inputRef.current?.focus({ preventScroll: true });
@@ -708,6 +764,26 @@ export const CockpitView: React.FC = () => {
                     <LinearButton
                       variant="secondary"
                       size="sm"
+                      disabled={!activeMissionId}
+                      title="Copy full chat diagnostics as Markdown"
+                      onClick={() => void handleExportChat(true)}
+                    >
+                      <Copy size={14} />
+                      {chatExportNotice === "Copied .md" ? "Copied .md" : "Copy .md"}
+                    </LinearButton>
+                    <LinearButton
+                      variant="secondary"
+                      size="sm"
+                      disabled={!activeMissionId}
+                      title="Export chat & timeline diagnostics to ~/Downloads/*.md"
+                      onClick={() => void handleExportChat(false)}
+                    >
+                      <Download size={14} />
+                      Export .md
+                    </LinearButton>
+                    <LinearButton
+                      variant="secondary"
+                      size="sm"
                       aria-expanded={showApps}
                       onClick={() => setShowApps((v) => !v)}
                     >
@@ -716,6 +792,11 @@ export const CockpitView: React.FC = () => {
                     </LinearButton>
                   </>
                 ) : null}
+                {chatExportNotice && chatExportNotice !== "Copied .md" && (
+                  <span className="font-mono text-[11px] text-muted">
+                    {chatExportNotice}
+                  </span>
+                )}
                 <LinearButton
                   variant="secondary"
                   size="sm"
@@ -830,6 +911,12 @@ export const CockpitView: React.FC = () => {
           ) : navTab === "models" ? (
             <ModelControlView
               activeModelId={activeModel?.id}
+              onModelsChanged={(updated) => {
+                setModels(updated);
+                if (activeModel && !updated.some((m) => m.id === activeModel.id && isUsableModel(m))) {
+                  setActiveModel(updated.find(isUsableModel) ?? null);
+                }
+              }}
               onSelectModel={(selected) => {
                 void handleSelectModel(selected);
                 setNavTab("chat");
@@ -842,11 +929,42 @@ export const CockpitView: React.FC = () => {
           ) : (
             <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
               <main className="flex min-h-0 min-w-0 flex-1 flex-col bg-surface">
+                {taskNotice && (
+                  <div
+                    role="status"
+                    className="mx-auto mt-3 flex w-full max-w-[760px] flex-wrap items-center justify-between gap-2 rounded-lg border border-border-strong bg-surface-2 px-3 py-2 text-[12px]"
+                  >
+                    <span>
+                      Task saved to <strong>Mission #{taskNotice.missionId}</strong> ({taskNotice.title} · {taskNotice.stepCount} step{taskNotice.stepCount === 1 ? "" : "s"}).
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <LinearButton
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => {
+                          setActiveMissionId(taskNotice.missionId);
+                          setNavTab("timeline");
+                          setTaskNotice(null);
+                        }}
+                      >
+                        Open Timeline
+                      </LinearButton>
+                      <button
+                        type="button"
+                        onClick={() => setTaskNotice(null)}
+                        className="focus-ring rounded px-1.5 py-0.5 text-muted hover:text-fg"
+                      >
+                        Dismiss
+                      </button>
+                    </div>
+                  </div>
+                )}
                 <ChatCanvas
                   key={activeMissionId}
                   missionId={activeMissionId}
                   stream={stream}
                   onSelectSuggestion={suggest}
+                  onMessagesLoaded={setChatMessages}
                 >
                   {pendingStep && (
                     <ActionApprovalCard
@@ -893,7 +1011,7 @@ export const CockpitView: React.FC = () => {
                       }
                       className="focus-ring block max-h-[20vh] min-h-11 w-full resize-none rounded-md px-2 py-2 text-[14px] leading-5 text-fg placeholder:text-muted"
                     />
-                    <div className="mt-1 flex min-w-0 items-center gap-1">
+                    <div className="mt-1 flex min-w-0 flex-wrap items-center gap-1.5">
                       <button
                         className="focus-ring rounded-md p-2 text-muted hover:bg-hover hover:text-fg"
                         aria-label="Show connected apps"
@@ -904,6 +1022,45 @@ export const CockpitView: React.FC = () => {
                         <Plus size={16} />
                       </button>
                       {modelPicker}
+                      <label className="inline-flex h-7 items-center gap-1 rounded-[6px] border border-border bg-surface px-2 text-[11px] text-muted">
+                        <Brain size={12} />
+                        <span>Reasoning</span>
+                        <select
+                          aria-label="Reasoning level"
+                          value={reasoningEffort}
+                          disabled={isStreaming}
+                          onChange={(e) =>
+                            setReasoningEffort(e.target.value as ReasoningEffort)
+                          }
+                          className="focus-ring bg-transparent font-medium text-fg"
+                        >
+                          <option value="auto">Auto</option>
+                          <option value="off">Off</option>
+                          <option value="low">Low</option>
+                          <option value="medium">Medium</option>
+                          <option value="high">High</option>
+                        </select>
+                      </label>
+                      <div
+                        className="inline-flex h-7 items-center gap-2 rounded-[6px] border border-border bg-surface px-2 font-mono text-[11px] text-muted"
+                        title={`Estimated prompt tokens: ~${estimatedContextTokens.toLocaleString()} of ${contextLimit.toLocaleString()} window (per-turn history cap 6.0k tokens)`}
+                      >
+                        <span>
+                          Context ~{formatCompactTokens(estimatedContextTokens)} / {formatCompactTokens(contextLimit)} ({contextPct}%)
+                        </span>
+                        <span className="h-1.5 w-12 overflow-hidden rounded-full bg-track">
+                          <span
+                            className={`block h-full ${
+                              contextPct >= 90
+                                ? "bg-red"
+                                : contextPct >= 75
+                                  ? "bg-amber"
+                                  : "bg-primary"
+                            }`}
+                            style={{ width: `${Math.max(4, contextPct)}%` }}
+                          />
+                        </span>
+                      </div>
                       <button
                         aria-label="Send message"
                         title="Send message"

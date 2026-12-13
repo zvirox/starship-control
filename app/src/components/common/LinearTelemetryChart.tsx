@@ -49,6 +49,7 @@ export const LinearTelemetryChart: React.FC<LinearTelemetryChartProps> = ({
     const baseOption = getLinearEChartsOption(darkMode);
     const option = {
       ...baseOption,
+      animation: false,
       tooltip: {
         ...baseOption.tooltip,
         trigger: "axis",

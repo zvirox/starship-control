@@ -174,9 +174,12 @@ export interface CreateMissionResponse {
 /**
  * Prompt submission payload and response.
  */
+export type ReasoningEffort = "auto" | "off" | "low" | "medium" | "high";
+
 export interface SendPromptPayload {
   missionId: number;
   prompt: string;
+  reasoningEffort?: ReasoningEffort;
 }
 
 export interface SendPromptResponse {
@@ -245,9 +248,39 @@ export interface ProviderInfo {
   baseUrl: string;
   isEnabled: boolean;
   hasKey: boolean;
+  httpReferer?: string | null;
+  xTitle?: string | null;
+  keyPreview?: string | null;
   /** Last connection-test verdict; null = never tested (17.52). */
   lastTestOk: boolean | null;
   lastTestAt: string | null;
+}
+
+export interface ModelDeleteResponse {
+  deleted: boolean;
+  removedFile: boolean;
+  keptForHistory: boolean;
+  message: string;
+}
+
+export interface ExportChatMarkdownPayload {
+  missionId: number;
+  reasoningEffort?: ReasoningEffort;
+}
+
+export interface ExportChatMarkdownResponse {
+  filePath: string;
+  fileName: string;
+  markdown: string;
+}
+
+export interface MissionTaskCreatedEvent {
+  missionId: number;
+  planId: number;
+  title: string;
+  summary: string;
+  stepCount: number;
+  requiresApproval: boolean;
 }
 
 export interface ProviderIdPayload {

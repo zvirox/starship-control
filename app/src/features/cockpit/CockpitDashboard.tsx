@@ -78,6 +78,9 @@ export const CockpitDashboard: React.FC<CockpitDashboardProps> = ({
   const lineChartRef = useRef<HTMLDivElement>(null);
   const barChartRef = useRef<HTMLDivElement>(null);
   const donutChartRef = useRef<HTMLDivElement>(null);
+  const lineInstanceRef = useRef<echarts.ECharts | null>(null);
+  const barInstanceRef = useRef<echarts.ECharts | null>(null);
+  const donutInstanceRef = useRef<echarts.ECharts | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -189,25 +192,30 @@ export const CockpitDashboard: React.FC<CockpitDashboardProps> = ({
     };
   }, []);
 
-  const rangeSeries = {
-    labels: networkSamples.map((sample) => sample.label),
-    main: networkSamples.map((sample) => sample.rx),
-    secondary: networkSamples.map((sample) => sample.tx),
-  };
+  const rangeSeries = useMemo(
+    () => ({
+      labels: networkSamples.map((sample) => sample.label),
+      main: networkSamples.map((sample) => sample.rx),
+      secondary: networkSamples.map((sample) => sample.tx),
+    }),
+    [networkSamples]
+  );
 
-  // 1. Hub Throughput Line Chart (Blue main, Sky secondary, gradient fade under line)
+  // 1. Hub Throughput Line Chart — initialize once per theme change; update data without disposing.
   useEffect(() => {
     if (!lineChartRef.current) return;
     const chart = echarts.init(lineChartRef.current);
+    lineInstanceRef.current = chart;
     const base = getLinearEChartsOption(isDark);
     chart.setOption({
       ...base,
+      animation: false,
       tooltip: { ...base.tooltip, trigger: "axis" },
       xAxis: {
         ...base.xAxis,
         type: "category",
         boundaryGap: false,
-        data: rangeSeries.labels,
+        data: [],
       },
       yAxis: {
         ...base.yAxis,
@@ -220,7 +228,7 @@ export const CockpitDashboard: React.FC<CockpitDashboardProps> = ({
           type: "line",
           smooth: true,
           showSymbol: false,
-          data: rangeSeries.main,
+          data: [],
           lineStyle: { width: 2, color: LINEAR_COLORS.blue },
           itemStyle: { color: LINEAR_COLORS.blue },
           areaStyle: {
@@ -232,7 +240,7 @@ export const CockpitDashboard: React.FC<CockpitDashboardProps> = ({
           type: "line",
           smooth: true,
           showSymbol: false,
-          data: rangeSeries.secondary,
+          data: [],
           lineStyle: { width: 2, color: LINEAR_COLORS.amber },
           itemStyle: { color: LINEAR_COLORS.amber },
           areaStyle: {
@@ -245,23 +253,34 @@ export const CockpitDashboard: React.FC<CockpitDashboardProps> = ({
     window.addEventListener("resize", onResize);
     return () => {
       window.removeEventListener("resize", onResize);
+      lineInstanceRef.current = null;
       chart.dispose();
     };
+  }, [isDark]);
+
+  useEffect(() => {
+    const chart = lineInstanceRef.current;
+    if (!chart) return;
+    chart.setOption({
+      animation: false,
+      xAxis: { data: rangeSeries.labels },
+      series: [
+        { name: "Download", data: rangeSeries.main },
+        { name: "Upload", data: rangeSeries.secondary },
+      ],
+    });
   }, [isDark, rangeSeries]);
 
-  // 2. Inference Latency Bar Chart (idle bars muted, active bar blue + sky, bordered tooltip w/ green marker dot)
+  // 2. Inference Latency Bar Chart — initialize once per theme change.
   useEffect(() => {
     if (!barChartRef.current) return;
     const chart = echarts.init(barChartRef.current);
+    barInstanceRef.current = chart;
     const base = getLinearEChartsOption(isDark);
-    const idleFill = isDark
-      ? LINEAR_COLORS.idleDark
-      : LINEAR_COLORS.idleLight;
-    if (latencySamples.length === 0) return;
-    const days = latencySamples.map((_, idx) => `T-${latencySamples.length - idx}`);
 
     chart.setOption({
       ...base,
+      animation: false,
       tooltip: {
         ...base.tooltip,
         trigger: "axis",
@@ -282,7 +301,7 @@ export const CockpitDashboard: React.FC<CockpitDashboardProps> = ({
       xAxis: {
         ...base.xAxis,
         type: "category",
-        data: days,
+        data: [],
       },
       yAxis: {
         ...base.yAxis,
@@ -295,13 +314,7 @@ export const CockpitDashboard: React.FC<CockpitDashboardProps> = ({
           type: "bar",
           stack: "latency",
           barWidth: 16,
-          data: latencySamples.map((v, i) => ({
-            value: v,
-            itemStyle: {
-              color: i === activeBarIdx ? LINEAR_COLORS.blue : idleFill,
-              borderRadius: [0, 0, 4, 4],
-            },
-          })),
+          data: [],
         },
       ],
     });
@@ -316,8 +329,34 @@ export const CockpitDashboard: React.FC<CockpitDashboardProps> = ({
     window.addEventListener("resize", onResize);
     return () => {
       window.removeEventListener("resize", onResize);
+      barInstanceRef.current = null;
       chart.dispose();
     };
+  }, [isDark]);
+
+  useEffect(() => {
+    const chart = barInstanceRef.current;
+    if (!chart || latencySamples.length === 0) return;
+    const idleFill = isDark
+      ? LINEAR_COLORS.idleDark
+      : LINEAR_COLORS.idleLight;
+    const days = latencySamples.map((_, idx) => `T-${latencySamples.length - idx}`);
+    chart.setOption({
+      animation: false,
+      xAxis: { data: days },
+      series: [
+        {
+          name: "Inference",
+          data: latencySamples.map((v, i) => ({
+            value: v,
+            itemStyle: {
+              color: i === activeBarIdx ? LINEAR_COLORS.blue : idleFill,
+              borderRadius: [0, 0, 4, 4],
+            },
+          })),
+        },
+      ],
+    });
   }, [isDark, activeBarIdx, latencySamples]);
 
   // 3. Model States Donut (rounded arc ends, thin tick ring, center total)
@@ -352,6 +391,7 @@ export const CockpitDashboard: React.FC<CockpitDashboardProps> = ({
   useEffect(() => {
     if (!donutChartRef.current) return;
     const chart = echarts.init(donutChartRef.current);
+    donutInstanceRef.current = chart;
     const base = getLinearEChartsOption(isDark);
     const borderCol = isDark
       ? LINEAR_COLORS.surfaceDark
@@ -362,6 +402,7 @@ export const CockpitDashboard: React.FC<CockpitDashboardProps> = ({
 
     chart.setOption({
       backgroundColor: "transparent",
+      animation: false,
       tooltip: {
         ...base.tooltip,
         trigger: "item",
@@ -399,11 +440,7 @@ export const CockpitDashboard: React.FC<CockpitDashboardProps> = ({
             borderWidth: 2,
           },
           label: { show: false },
-          data: donutData.map((d) => ({
-            name: d.label,
-            value: d.value,
-            itemStyle: { color: d.color },
-          })),
+          data: [],
         },
       ],
       graphic: [
@@ -412,7 +449,7 @@ export const CockpitDashboard: React.FC<CockpitDashboardProps> = ({
           left: "center",
           top: "41%",
           style: {
-            text: String(totalModelCount),
+            text: "0",
             textAlign: "center",
             fill: isDark ? LINEAR_COLORS.textDark : LINEAR_COLORS.textLight,
             fontFamily: "Inter, system-ui, sans-serif",
@@ -441,8 +478,33 @@ export const CockpitDashboard: React.FC<CockpitDashboardProps> = ({
     window.addEventListener("resize", onResize);
     return () => {
       window.removeEventListener("resize", onResize);
+      donutInstanceRef.current = null;
       chart.dispose();
     };
+  }, [isDark]);
+
+  useEffect(() => {
+    const chart = donutInstanceRef.current;
+    if (!chart) return;
+    chart.setOption({
+      animation: false,
+      series: [
+        {},
+        {
+          name: "Model states",
+          data: donutData.map((d) => ({
+            name: d.label,
+            value: d.value,
+            itemStyle: { color: d.color },
+          })),
+        },
+      ],
+      graphic: [
+        {
+          style: { text: String(totalModelCount) },
+        },
+      ],
+    });
   }, [isDark, donutData, totalModelCount]);
 
   // 4. Resource Use per Model (Progress rows with green, amber, red thresholds)

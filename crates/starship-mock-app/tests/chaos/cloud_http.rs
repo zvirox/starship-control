@@ -34,6 +34,7 @@ fn chat_request() -> ChatRequest {
         max_tokens: None,
         tools: Vec::new(),
         grammar: None,
+        reasoning_effort: None,
         stream: true,
     }
 }

@@ -43,6 +43,8 @@ struct AnthropicPayload<'a> {
     system: Option<&'a str>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     tools: Vec<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thinking: Option<serde_json::Value>,
 }
 
 fn wire_messages(req: &ChatRequest) -> Vec<serde_json::Value> {
@@ -167,10 +169,18 @@ impl InferenceEngine for AnthropicClient {
                 .map(|m| m.content.as_str())
         });
         let messages = wire_messages(&req);
+        let budget = match req.reasoning_effort.as_deref() {
+            Some("low") => Some(1024_u32),
+            Some("medium") => Some(4096_u32),
+            Some("high") => Some(8192_u32),
+            _ => None,
+        };
+        let requested_max = req.max_tokens.unwrap_or(4096);
+        let max_tokens = budget.map_or(requested_max, |b| requested_max.max(b + 1024));
         let payload = AnthropicPayload {
             model: &self.model_id,
             messages,
-            max_tokens: req.max_tokens.unwrap_or(4096),
+            max_tokens,
             stream: true,
             system: system_text,
             tools: req
@@ -182,6 +192,7 @@ impl InferenceEngine for AnthropicClient {
                     })
                 })
                 .collect(),
+            thinking: budget.map(|b| serde_json::json!({ "type": "enabled", "budget_tokens": b })),
         };
 
         let response = self
@@ -326,6 +337,7 @@ fn tool_results_follow_the_originating_call() {
         temperature: None,
         max_tokens: None,
         grammar: None,
+        reasoning_effort: None,
         stream: true,
     });
     assert_eq!(rows.len(), 3);

@@ -103,9 +103,11 @@ The tool loop is capped at six turns.
   ```json
   {
     "missionId": 42,
-    "prompt": "Proceed with trimming 14 dead air segments in EEP"
+    "prompt": "Proceed with trimming 14 dead air segments in EEP",
+    "reasoningEffort": "medium"
   }
   ```
+  (`reasoningEffort`: optional `"auto" | "off" | "low" | "medium" | "high"`).
 * **Success Output:**
   ```json
   {
@@ -119,6 +121,7 @@ The tool loop is capped at six turns.
 - **`cmd_mission_list`** / **`cmd_mission_list_history`** — Returns active and historical missions with peak health telemetry summaries.
 - **`cmd_mission_list_messages`** — Returns chronological conversation messages and reasoning traces for a mission.
 - **`cmd_mission_get_timeline`** — Returns event-sourced `mission_events` trace entries for Timeline/replay views.
+- **`cmd_mission_export_markdown{missionId,reasoningEffort?}`** — Scrubs secrets and exports the mission transcript, reasoning traces, active plan steps, timeline events, and audit logs as `~/Downloads/starship-chat-<id>-<slug>.md`, returning `{ filePath, fileName, markdown }`.
 - **`cmd_mission_replay`** / **`cmd_mission_delete`** — Replays or deletes mission records.
 
 #### Mission Execution Control (Phase 17E)
@@ -219,9 +222,9 @@ Generates and activates a cross-app system health inspection and disk cleanup pi
 - **`cmd_model_hf_search`** — Searches Hugging Face Hub API for GGUF repos (`HfModelMetadata[]`).
 - **`cmd_model_hf_download`** — Starts chunked resumable GGUF weight downloads with streaming SHA-256 verification.
 - **`cmd_provider_config_set`** — Stores `SecretVault`-encrypted cloud provider credentials (`openai`, `anthropic`, `gemini`, `openrouter`) in `provider_configs`.
-- **`cmd_provider_list`** / **`cmd_provider_test_connection{providerId}`** / **`cmd_provider_refresh_models{providerId}`** — Lists configured providers (never the key), tests `/models`, and persists the live model catalog. Provider entries carry `lastTestOk` (`true`/`false`/`null` = never tested) and `lastTestAt`; test verdicts are persisted (migration `0013`) and cleared when a new key is saved. The header status (17.52) renders ✓/✗/— from this verdict.
+- **`cmd_provider_list`** / **`cmd_provider_test_connection{providerId}`** / **`cmd_provider_refresh_models{providerId}`** — Lists configured providers (masked `keyPreview`, `baseUrl`, `httpReferer`, `xTitle`; never the raw key), tests `/models`, and persists the live model catalog. Provider entries carry `lastTestOk` (`true`/`false`/`null` = never tested) and `lastTestAt`; test verdicts are persisted (migration `0013`) and cleared when a new key is saved. The header status (17.52) renders ✓/✗/— from this verdict.
 - **`cmd_model_test_id{providerId,modelId}`** — Validates a manually entered model id with a one-token call and registers it on success.
-- **`cmd_model_delete{modelId}`** — Deletes a model row and, for local GGUF, its file under the models directory only.
+- **`cmd_model_delete{modelId}`** — Deletes a model row (or marks local GGUF `remote_only` when referenced by historical missions) and removes any downloaded `.gguf` file under the models directory, returning `{ deleted, removedFile, keptForHistory, message }`.
 - **`cmd_model_set_favorite{modelId,favorite}`** / **`cmd_mission_set_model{missionId,modelId}`** — Pins a model and switches a mission's active model.
 
 ---
@@ -472,6 +475,7 @@ Emitted whenever an individual sensor trips an overload threshold or recovery ru
 - **`evt://mission/fallback`** — The `FallbackDecision` chosen when a step is degraded to a lower rung.
 - **`evt://download/complete`** & **`evt://download/error`** — Terminal states for Hugging Face GGUF weight transfers.
 - **`evt://tray/state_changed`** — Logical tray state transitions (`Idle`, `Running`, `Waiting`, `Overloaded`).
+- **`evt://mission/task_created`** — Emitted when a task plan is created in a mission (`{ missionId, planId, title, summary, stepCount, requiresApproval }`).
 - **`evt://infer/metrics`** — One measured inference request after the stream ends; carries the same record as `cmd_infer_metrics_history`.
 
 ---

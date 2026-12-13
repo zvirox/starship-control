@@ -65,10 +65,29 @@ export function ActionApprovalCard({
       aria-label="Review action"
       className="space-y-3 rounded-xl border border-border-strong bg-app p-4 text-[13px] leading-5"
     >
-      <h3 className="font-semibold">
-        {APP_NAMES[step.appId] ?? step.appId} ·{" "}
-        {destructive ? "Permanent change" : "Permission needed"}
-      </h3>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="font-semibold">
+          {APP_NAMES[step.appId] ?? step.appId} ·{" "}
+          {destructive ? "Permanent change" : "Permission needed"}
+        </h3>
+        <div className="flex items-center gap-1.5 font-mono text-[11px]">
+          <span
+            className={`rounded px-2 py-0.5 border ${
+              destructive
+                ? "border-border bg-chip-red text-red-text"
+                : step.riskTier === 2
+                  ? "border-border bg-tint-amber text-amber"
+                  : "border-border bg-chip-sky text-sky-text"
+            }`}
+          >
+            Tier {step.riskTier} ·{" "}
+            {destructive ? "Destructive" : step.riskTier === 2 ? "Mutating" : "Safe"}
+          </span>
+          <span className="rounded border border-border bg-surface px-2 py-0.5 text-muted">
+            {step.toolName}
+          </span>
+        </div>
+      </div>
       <p>{summary}</p>
       {onShowApps && allowFirst && (
         <p className="text-muted">

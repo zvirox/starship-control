@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
@@ -10,6 +10,7 @@ import {
   Check,
   AlertCircle,
   Clock,
+  Trash2,
 } from "lucide-react";
 import { LinearCard, LinearButton, LINEAR_COLORS } from "../linear";
 import { LinearTelemetryChart } from "../common/LinearTelemetryChart";
@@ -20,21 +21,53 @@ import type {
   DownloadProgress,
   DownloadModelResponse,
   HfModelMetadata,
+  ModelDeleteResponse,
   ModelRecord,
 } from "../../types/ipc";
 
+export function isModelFree(model: ModelRecord): boolean {
+  if (model.provider_type === "local_gguf") return false;
+  if (model.id.includes(":free") || model.name.toLowerCase().includes("(free)")) {
+    return true;
+  }
+  if (model.provider_type === "cloud_openrouter") {
+    return model.input_price === 0 && model.output_price === 0;
+  }
+  return false;
+}
+
+export function formatModelPrice(model: ModelRecord): string {
+  if (model.provider_type === "local_gguf") return "Local";
+  if (isModelFree(model)) return "Free";
+  if (model.input_price > 0 || model.output_price > 0) {
+    const inPerM = (model.input_price * 1_000_000).toFixed(2);
+    return `$${inPerM}/1M in`;
+  }
+  return "Paid API";
+}
+
+type CatalogFilter = "all" | "free" | "paid" | "local";
+type CatalogSort = "default" | "free_first" | "price_asc" | "price_desc" | "context_desc" | "name_asc";
+
 export interface ModelControlViewProps {
   onSelectModel?: (model: ModelRecord) => void;
+  onModelsChanged?: (models: ModelRecord[]) => void;
   activeModelId?: string;
 }
 
 export const ModelControlView: React.FC<ModelControlViewProps> = ({
   onSelectModel,
+  onModelsChanged,
   activeModelId,
 }) => {
   const [searchQuery, setSearchQuery] = useState("qwen2.5-coder");
   const [searchResults, setSearchResults] = useState<HfModelMetadata[]>([]);
   const [installedModels, setInstalledModels] = useState<ModelRecord[]>([]);
+  const [catalogQuery, setCatalogQuery] = useState("");
+  const [catalogFilter, setCatalogFilter] = useState<CatalogFilter>("all");
+  const [catalogSort, setCatalogSort] = useState<CatalogSort>("default");
+  const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
+  const [removingId, setRemovingId] = useState<string | null>(null);
   const [isSearching, setIsSearching] = useState(false);
   const [downloadProgresses, setDownloadProgresses] = useState<Record<string, DownloadProgress>>({});
   const [downloadingFiles, setDownloadingFiles] = useState<Record<string, string>>({}); // filename -> jobId
@@ -78,10 +111,66 @@ export const ModelControlView: React.FC<ModelControlViewProps> = ({
     try {
       const models = await invoke<ModelRecord[]>("cmd_list_models");
       setInstalledModels(models);
+      onModelsChanged?.(models);
     } catch (e) {
       console.warn("Failed to list models:", e);
     }
   };
+
+  const handleRemoveModel = async (model: ModelRecord) => {
+    setRemovingId(model.id);
+    setStatusMessage(null);
+    try {
+      const res = await invoke<ModelDeleteResponse>("cmd_model_delete", {
+        payload: { modelId: model.id },
+      });
+      setConfirmRemoveId(null);
+      setStatusMessage(res.message);
+      await fetchInstalled();
+    } catch (err) {
+      setStatusMessage(`Failed to remove model: ${String(err)}`);
+    } finally {
+      setRemovingId(null);
+    }
+  };
+
+  const filteredCatalog = useMemo(() => {
+    const q = catalogQuery.trim().toLowerCase();
+    const list = installedModels.filter((m) => {
+      if (catalogFilter === "local" && m.provider_type !== "local_gguf") return false;
+      if (catalogFilter === "free" && !isModelFree(m)) return false;
+      if (catalogFilter === "paid" && (m.provider_type === "local_gguf" || isModelFree(m))) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        m.name.toLowerCase().includes(q) ||
+        m.id.toLowerCase().includes(q) ||
+        m.provider_type.toLowerCase().includes(q)
+      );
+    });
+    const sorted = [...list];
+    sorted.sort((a, b) => {
+      switch (catalogSort) {
+        case "free_first": {
+          const fa = isModelFree(a) ? 0 : a.provider_type === "local_gguf" ? 1 : 2;
+          const fb = isModelFree(b) ? 0 : b.provider_type === "local_gguf" ? 1 : 2;
+          return fa - fb || a.input_price - b.input_price || a.name.localeCompare(b.name);
+        }
+        case "price_asc":
+          return a.input_price - b.input_price || a.output_price - b.output_price || a.name.localeCompare(b.name);
+        case "price_desc":
+          return b.input_price - a.input_price || b.output_price - a.output_price || a.name.localeCompare(b.name);
+        case "context_desc":
+          return b.context_window - a.context_window || a.name.localeCompare(b.name);
+        case "name_asc":
+          return a.name.localeCompare(b.name);
+        default:
+          return 0;
+      }
+    });
+    return sorted;
+  }, [installedModels, catalogQuery, catalogFilter, catalogSort]);
 
   useEffect(() => {
     fetchInstalled();
@@ -246,14 +335,69 @@ export const ModelControlView: React.FC<ModelControlViewProps> = ({
       </LinearCard>
 
       <div className="space-y-3">
-        <h3 className="text-[12px] font-medium uppercase tracking-wider text-[var(--text-muted)] flex items-center gap-2">
-          <HardDrive className="size-3.5 text-[var(--text-muted)]" strokeWidth={1.75} />
-          <span>Installed and registered models ({installedModels.length})</span>
-        </h3>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-[12px] font-medium uppercase tracking-wider text-[var(--text-muted)] flex items-center gap-2">
+            <HardDrive className="size-3.5 text-[var(--text-muted)]" strokeWidth={1.75} />
+            <span>
+              Installed and registered models ({filteredCatalog.length} / {installedModels.length})
+            </span>
+          </h3>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="text"
+              value={catalogQuery}
+              onChange={(e) => setCatalogQuery(e.target.value)}
+              placeholder="Filter catalog..."
+              aria-label="Filter catalog models"
+              className="rounded-[6px] border border-[var(--border)] bg-[var(--bg-surface)] px-2.5 py-1 text-[12px] text-[var(--text)] placeholder:text-[var(--text-faint)] focus-ring"
+            />
+            <div className="inline-flex rounded-[6px] border border-[var(--border)] bg-[var(--bg-surface)] p-0.5 text-[12px]">
+              {(
+                [
+                  { id: "all", label: "All" },
+                  { id: "free", label: "Free" },
+                  { id: "paid", label: "Paid" },
+                  { id: "local", label: "Local" },
+                ] as const
+              ).map((pill) => (
+                <button
+                  key={pill.id}
+                  type="button"
+                  onClick={() => setCatalogFilter(pill.id)}
+                  className={`rounded-[4px] px-2.5 py-1 transition-colors cursor-pointer focus-ring ${
+                    catalogFilter === pill.id
+                      ? "bg-[var(--bg-surface-2)] text-[var(--text)] font-medium"
+                      : "text-[var(--text-muted)] hover:text-[var(--text)]"
+                  }`}
+                >
+                  {pill.label}
+                </button>
+              ))}
+            </div>
+            <select
+              aria-label="Sort models"
+              value={catalogSort}
+              onChange={(e) => setCatalogSort(e.target.value as CatalogSort)}
+              className="rounded-[6px] border border-[var(--border)] bg-[var(--bg-surface)] px-2.5 py-1 text-[12px] text-[var(--text)] focus-ring"
+            >
+              <option value="default">Sort: Default</option>
+              <option value="free_first">Free first</option>
+              <option value="price_asc">Price: Low → High</option>
+              <option value="price_desc">Price: High → Low</option>
+              <option value="context_desc">Context: Largest first</option>
+              <option value="name_asc">Name: A → Z</option>
+            </select>
+          </div>
+        </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {installedModels.map((m) => {
+          {filteredCatalog.map((m) => {
             const isSelected = m.id === activeModelId;
+            const canRemove =
+              m.download_status === "ready" ||
+              Boolean(m.file_path) ||
+              m.provider_type !== "local_gguf";
+            const confirming = confirmRemoveId === m.id;
             return (
               <LinearCard
                 key={m.id}
@@ -276,7 +420,9 @@ export const ModelControlView: React.FC<ModelControlViewProps> = ({
                           : "text-[var(--text-muted)]"
                       }`}
                     >
-                      {m.provider_type === "local_gguf" ? "Local GGUF · Vulkan" : "Cloud remote"}
+                      {m.provider_type === "local_gguf"
+                        ? "Local GGUF · Vulkan"
+                        : `${m.provider_type.replace("cloud_", "")} · ${formatModelPrice(m)}`}
                     </span>
                   </div>
                   <span className="inline-flex items-center gap-1.5 rounded-[4px] border border-[var(--border)] bg-[var(--bg-surface-2)] px-2 py-0.5 font-mono text-[12px] text-[var(--text-muted)] shrink-0">
@@ -297,18 +443,55 @@ export const ModelControlView: React.FC<ModelControlViewProps> = ({
                   )}
                 </div>
 
-                <div className="flex items-center justify-between pt-3 border-t border-[var(--border)]">
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-[var(--border)]">
                   <span className="text-[12px] font-mono text-[var(--text-muted)]">
                     {m.is_default ? "Default engine" : "Alternative"}
                   </span>
-                  <LinearButton
-                    variant={isSelected ? "primary" : "secondary"}
-                    size="sm"
-                    onClick={() => onSelectModel?.(m)}
-                  >
-                    {isSelected && <Check className="size-3.5" strokeWidth={1.75} />}
-                    <span>{isSelected ? "Active model" : "Select engine"}</span>
-                  </LinearButton>
+                  <div className="flex items-center gap-1.5">
+                    {canRemove &&
+                      (confirming ? (
+                        <>
+                          <LinearButton
+                            variant="secondary"
+                            size="sm"
+                            disabled={removingId === m.id}
+                            onClick={() => void handleRemoveModel(m)}
+                          >
+                            {removingId === m.id ? "Removing…" : "Confirm"}
+                          </LinearButton>
+                          <LinearButton
+                            variant="secondary"
+                            size="sm"
+                            onClick={() => setConfirmRemoveId(null)}
+                          >
+                            Cancel
+                          </LinearButton>
+                        </>
+                      ) : (
+                        <LinearButton
+                          variant="secondary"
+                          size="sm"
+                          aria-label={`Remove ${m.name}`}
+                          title={
+                            m.provider_type === "local_gguf" && m.file_path
+                              ? "Delete downloaded GGUF file and unregister"
+                              : "Remove model from catalog"
+                          }
+                          onClick={() => setConfirmRemoveId(m.id)}
+                        >
+                          <Trash2 className="size-3.5" strokeWidth={1.75} />
+                          <span>Remove</span>
+                        </LinearButton>
+                      ))}
+                    <LinearButton
+                      variant={isSelected ? "primary" : "secondary"}
+                      size="sm"
+                      onClick={() => onSelectModel?.(m)}
+                    >
+                      {isSelected && <Check className="size-3.5" strokeWidth={1.75} />}
+                      <span>{isSelected ? "Active model" : "Select engine"}</span>
+                    </LinearButton>
+                  </div>
                 </div>
               </LinearCard>
             );

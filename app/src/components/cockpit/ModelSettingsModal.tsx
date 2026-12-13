@@ -34,11 +34,46 @@ export const ModelSettingsModal: React.FC<ModelSettingsModalProps> = ({ isOpen, 
   const [manualResult, setManualResult] = useState<ModelIdTestResponse | null>(null);
   const [view, setView] = useState<"providers" | "diagnostics" | "engine">("providers");
 
+  const syncFromProvider = (
+    p: typeof provider,
+    list: ProviderInfo[],
+  ) => {
+    const saved = list.find((item) => item.providerId === p);
+    const defaultUrl =
+      p === "anthropic"
+        ? "https://api.anthropic.com/v1"
+        : p === "openai"
+          ? "https://api.openai.com/v1"
+          : p === "gemini"
+            ? "https://generativelanguage.googleapis.com/v1beta"
+            : "https://openrouter.ai/api/v1";
+    setBaseUrl(saved?.baseUrl || defaultUrl);
+    setHttpReferer(saved?.httpReferer ?? "");
+    setXTitle(saved?.xTitle ?? "");
+  };
+
   useEffect(() => {
     if (!isOpen) return;
     if (initialView) setView(initialView);
     invoke<ProviderInfo[]>("cmd_provider_list")
-      .then(setProviders)
+      .then((list) => {
+        setProviders(list);
+        const currentHasKey = list.some(
+          (item) => item.providerId === provider && item.hasKey,
+        );
+        const preferred = !currentHasKey
+          ? list.find(
+              (item) =>
+                item.hasKey &&
+                ["openrouter", "anthropic", "openai", "gemini"].includes(
+                  item.providerId,
+                ),
+            )
+          : undefined;
+        const target = (preferred?.providerId ?? provider) as typeof provider;
+        if (preferred) setProvider(target);
+        syncFromProvider(target, list);
+      })
       .catch((e: unknown) => console.warn("Provider list failed:", e));
   }, [isOpen]);
 
@@ -49,10 +84,8 @@ export const ModelSettingsModal: React.FC<ModelSettingsModalProps> = ({ isOpen, 
     setStatusMsg(null);
     setTestResult(null);
     setVerifiedAt(null);
-    if (p === "anthropic") setBaseUrl("https://api.anthropic.com/v1");
-    if (p === "openai") setBaseUrl("https://api.openai.com/v1");
-    if (p === "gemini") setBaseUrl("https://generativelanguage.googleapis.com/v1beta");
-    if (p === "openrouter") setBaseUrl("https://openrouter.ai/api/v1");
+    setApiKey("");
+    syncFromProvider(p, providers);
   };
 
   const handleSave = async () => {
@@ -157,8 +190,16 @@ export const ModelSettingsModal: React.FC<ModelSettingsModalProps> = ({ isOpen, 
     }
   };
 
-  const hasKey =
-    providers.find((candidate) => candidate.providerId === provider)?.hasKey ?? false;
+  const selectedProvider = providers.find(
+    (candidate) => candidate.providerId === provider,
+  );
+  const hasKey = selectedProvider?.hasKey ?? false;
+  const savedProviders = providers.filter((item) => item.hasKey);
+  const verifiedDisplay =
+    verifiedAt ??
+    (selectedProvider?.lastTestAt
+      ? new Date(selectedProvider.lastTestAt).toLocaleString()
+      : "never");
 
   const isStatusError = statusMsg?.startsWith("Failed") ?? false;
 
@@ -210,6 +251,33 @@ export const ModelSettingsModal: React.FC<ModelSettingsModalProps> = ({ isOpen, 
 
         {view === "providers" ? (
           <>
+        {savedProviders.length > 0 && (
+          <div className="space-y-1.5 rounded-[6px] border border-[var(--border)] bg-[var(--bg-surface-2)] p-2.5 text-[12px]">
+            <div className="font-medium text-[var(--text-muted)]">
+              Saved API configurations ({savedProviders.length})
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {savedProviders.map((item) => (
+                <button
+                  key={item.providerId}
+                  type="button"
+                  onClick={() => handleProviderChange(item.providerId as typeof provider)}
+                  className={`inline-flex items-center gap-1.5 rounded-[5px] border px-2 py-1 font-mono text-[11px] transition-colors cursor-pointer focus-ring ${
+                    provider === item.providerId
+                      ? "border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text)] font-medium"
+                      : "border-[var(--border)] bg-[var(--bg-app)] text-[var(--text-muted)] hover:text-[var(--text)]"
+                  }`}
+                >
+                  <span>{item.displayName}</span>
+                  {item.keyPreview && (
+                    <span className="text-[var(--text-faint)]">· {item.keyPreview}</span>
+                  )}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
         <div className="grid grid-cols-4 gap-1 rounded-[6px] border border-[var(--border)] bg-[var(--bg-surface-2)] p-1">
           {[
             { id: "anthropic", label: "Anthropic" },
@@ -234,8 +302,10 @@ export const ModelSettingsModal: React.FC<ModelSettingsModalProps> = ({ isOpen, 
 
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-[var(--border)] bg-[var(--bg-surface-2)] px-3 py-2 text-[12px]">
           <span className="text-[var(--text-muted)]">
-            {hasKey ? "Key saved ✓" : "No key stored"} · last verified{" "}
-            {verifiedAt ?? "never"}
+            {hasKey
+              ? `Key saved (${selectedProvider?.keyPreview ?? "stored"}) ✓`
+              : "No key stored"}{" "}
+            · last verified {verifiedDisplay}
           </span>
           <div className="flex items-center gap-2">
             <LinearButton variant="secondary" size="sm" disabled={testing} onClick={runTest}>
@@ -339,10 +409,19 @@ export const ModelSettingsModal: React.FC<ModelSettingsModalProps> = ({ isOpen, 
                 type="password"
                 value={apiKey}
                 onChange={(e) => setApiKey(e.target.value)}
-                placeholder="Paste API key"
+                placeholder={
+                  hasKey
+                    ? `Saved (${selectedProvider?.keyPreview ?? "stored"}) — leave blank to keep or paste replacement`
+                    : "Paste API key"
+                }
                 className="w-full rounded-[6px] border border-[var(--border)] bg-[var(--bg-surface-2)] py-2 pl-9 pr-3 font-mono text-[12px] text-[var(--text)] placeholder:text-[var(--text-faint)] focus-ring focus:border-[var(--border-strong)]"
               />
             </div>
+            {hasKey && selectedProvider?.keyPreview && (
+              <p className="mt-1 font-mono text-[11px] text-[var(--text-muted)]">
+                Active stored key: {selectedProvider.keyPreview} (endpoint: {selectedProvider.baseUrl})
+              </p>
+            )}
           </div>
         </div>
 

@@ -38,6 +38,8 @@ struct GeminiPayload<'a> {
     tools: Vec<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     system_instruction: Option<GeminiSystemInstruction<'a>>,
+    #[serde(rename = "generationConfig", skip_serializing_if = "Option::is_none")]
+    generation_config: Option<serde_json::Value>,
 }
 
 #[derive(Serialize)]
@@ -139,6 +141,19 @@ impl InferenceEngine for GeminiClient {
                 parts: vec![GeminiPart { text }],
             });
 
+        let generation_config = match req.reasoning_effort.as_deref() {
+            Some("off") => Some(serde_json::json!({ "thinkingConfig": { "thinkingBudget": 0 } })),
+            Some("low") => {
+                Some(serde_json::json!({ "thinkingConfig": { "thinkingBudget": 1024 } }))
+            }
+            Some("medium") => {
+                Some(serde_json::json!({ "thinkingConfig": { "thinkingBudget": 4096 } }))
+            }
+            Some("high") => {
+                Some(serde_json::json!({ "thinkingConfig": { "thinkingBudget": 8192 } }))
+            }
+            _ => None,
+        };
         let payload = GeminiPayload {
             contents,
             system_instruction,
@@ -147,6 +162,7 @@ impl InferenceEngine for GeminiClient {
             } else {
                 vec![serde_json::json!({"functionDeclarations":req.tools})]
             },
+            generation_config,
         };
 
         let response = self
@@ -267,6 +283,7 @@ fn tool_results_follow_the_originating_call() {
         temperature: None,
         max_tokens: None,
         grammar: None,
+        reasoning_effort: None,
         stream: true,
     });
     assert_eq!(rows.len(), 3);

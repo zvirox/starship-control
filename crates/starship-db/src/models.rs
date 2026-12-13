@@ -584,6 +584,25 @@ impl Database {
         })
     }
 
+    /// Marks a local GGUF model as removed from disk while preserving rows
+    /// referenced by historical missions.
+    pub fn mark_model_removed_from_disk(&self, model_id: &str) -> Result<(), CoreError> {
+        self.with_conn(|conn| {
+            conn.execute(
+                "UPDATE models
+                 SET download_status = 'remote_only',
+                     file_path = NULL,
+                     file_size_bytes = NULL,
+                     sha256_hash = NULL,
+                     is_default = 0,
+                     updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+                 WHERE id = ?1",
+                params![model_id],
+            )?;
+            Ok(())
+        })
+    }
+
     /// Stores a tool result as a `tool` message for the next model turn.
     pub fn add_tool_message(
         &self,

@@ -61,6 +61,8 @@ pub struct SendPromptPayload {
     #[serde(rename = "missionId")]
     pub mission_id: i64,
     pub prompt: String,
+    #[serde(rename = "reasoningEffort", default)]
+    pub reasoning_effort: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -709,7 +711,7 @@ pub async fn cmd_provider_config_set(
     Ok(true)
 }
 
-/// Cloud provider metadata exposed to the settings UI (never the stored key).
+/// Cloud provider metadata exposed to the settings UI (never the stored full key).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderInfoResponse {
@@ -718,6 +720,10 @@ pub struct ProviderInfoResponse {
     pub base_url: String,
     pub is_enabled: bool,
     pub has_key: bool,
+    pub http_referer: Option<String>,
+    pub x_title: Option<String>,
+    /// Redacted preview such as `sk-o••••89ab` (never the raw secret).
+    pub key_preview: Option<String>,
     /// Last connection-test verdict (migration 0013); None = never tested.
     pub last_test_ok: Option<bool>,
     pub last_test_at: Option<String>,
@@ -816,12 +822,21 @@ pub struct ModelDeletePayload {
     pub model_id: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelDeleteResponse {
+    pub deleted: bool,
+    pub removed_file: bool,
+    pub kept_for_history: bool,
+    pub message: String,
+}
+
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)]
 pub fn cmd_model_delete(
     state: tauri::State<'_, Database>,
     payload: ModelDeletePayload,
-) -> Result<bool, CoreError> {
+) -> Result<ModelDeleteResponse, CoreError> {
     let model = state.get_model(&payload.model_id)?.ok_or_else(|| {
         CoreError::app(
             "app.not_found",
@@ -830,6 +845,7 @@ pub fn cmd_model_delete(
             None,
         )
     })?;
+    let mut removed_file = false;
     if model.provider_type == "local_gguf"
         && let Some(path) = model.file_path.as_ref()
     {
@@ -840,12 +856,66 @@ pub fn cmd_model_delete(
         let candidate = std::path::Path::new(path);
         if let Ok(canonical) = candidate.canonicalize()
             && canonical.starts_with(&models_dir)
+            && std::fs::remove_file(&canonical).is_ok()
         {
-            let _ = std::fs::remove_file(&canonical);
+            removed_file = true;
         }
     }
-    state.delete_model(&payload.model_id)?;
-    Ok(true)
+    match state.delete_model(&payload.model_id) {
+        Ok(()) => Ok(ModelDeleteResponse {
+            deleted: true,
+            removed_file,
+            kept_for_history: false,
+            message: if removed_file {
+                format!(
+                    "Removed '{}' and deleted its weight file from disk.",
+                    model.name
+                )
+            } else {
+                format!("Removed '{}' from the model catalog.", model.name)
+            },
+        }),
+        Err(err) if model.provider_type == "local_gguf" => {
+            state.mark_model_removed_from_disk(&payload.model_id)?;
+            let _ = err;
+            Ok(ModelDeleteResponse {
+                deleted: false,
+                removed_file,
+                kept_for_history: true,
+                message: if removed_file {
+                    format!(
+                        "Deleted the GGUF file from disk. '{}' stays listed as remote-only because past chats reference it.",
+                        model.name
+                    )
+                } else {
+                    format!(
+                        "'{}' is referenced by past chats and cannot be removed yet.",
+                        model.name
+                    )
+                },
+            })
+        }
+        Err(_) => Ok(ModelDeleteResponse {
+            deleted: false,
+            removed_file: false,
+            kept_for_history: true,
+            message: format!(
+                "'{}' is used by existing chats in History; delete those chats first to remove it.",
+                model.name
+            ),
+        }),
+    }
+}
+
+fn mask_api_key(key: &str) -> String {
+    let trimmed = key.trim();
+    let chars: Vec<char> = trimmed.chars().collect();
+    if chars.len() <= 6 {
+        return "••••••".to_string();
+    }
+    let prefix: String = chars.iter().take(4).collect();
+    let suffix: String = chars.iter().skip(chars.len() - 4).collect();
+    format!("{prefix}••••{suffix}")
 }
 
 #[tauri::command]
@@ -856,14 +926,24 @@ pub fn cmd_provider_list(
     let cfg = state.list_provider_configs()?;
     Ok(cfg
         .into_iter()
-        .map(|c| ProviderInfoResponse {
-            has_key: c.api_key_encrypted.is_some(),
-            provider_id: c.provider_id,
-            display_name: c.display_name,
-            base_url: c.base_url,
-            is_enabled: c.is_enabled,
-            last_test_ok: c.last_test_ok,
-            last_test_at: c.last_test_at,
+        .map(|c| {
+            let key_preview = state
+                .get_provider_credentials(&c.provider_id)
+                .ok()
+                .flatten()
+                .map(|secret| mask_api_key(secret.expose()));
+            ProviderInfoResponse {
+                has_key: c.api_key_encrypted.is_some(),
+                key_preview,
+                http_referer: c.http_referer,
+                x_title: c.x_title,
+                provider_id: c.provider_id,
+                display_name: c.display_name,
+                base_url: c.base_url,
+                is_enabled: c.is_enabled,
+                last_test_ok: c.last_test_ok,
+                last_test_at: c.last_test_at,
+            }
         })
         .collect())
 }
@@ -913,6 +993,7 @@ async fn validate_model_id(
         max_tokens: Some(1),
         tools: vec![],
         grammar: None,
+        reasoning_effort: None,
         stream: true,
     };
     let provider_type = provider_type_for_id(provider_id);
@@ -1359,6 +1440,215 @@ fn fit_messages_to_context(messages: Vec<Message>, max_tokens: usize) -> (Vec<Me
     (messages, used > max_tokens)
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MissionTaskCreatedEvent {
+    pub mission_id: i64,
+    pub plan_id: i64,
+    pub title: String,
+    pub summary: String,
+    pub step_count: usize,
+    pub requires_approval: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportChatMarkdownPayload {
+    pub mission_id: i64,
+    pub reasoning_effort: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportChatMarkdownResponse {
+    pub file_path: String,
+    pub file_name: String,
+    pub markdown: String,
+}
+
+fn build_chat_markdown(
+    db: &Database,
+    mission_id: i64,
+    reasoning_effort: Option<&str>,
+) -> Result<(String, String), CoreError> {
+    use std::fmt::Write as _;
+    let mission = db.get_mission(mission_id)?.ok_or_else(|| {
+        CoreError::ipc(
+            "ipc.bad_state",
+            false,
+            format!("Mission {mission_id} not found"),
+            None,
+        )
+    })?;
+    let model = db.get_model(&mission.active_model_id).ok().flatten();
+    let messages = db.list_messages(mission_id)?;
+    let active_plan = db.get_active_plan(mission_id).ok().flatten();
+    let events = db.list_mission_events(mission_id, None).unwrap_or_default();
+    let audit_logs = db.list_audit_logs(40, 0).unwrap_or_default();
+
+    let approx_tokens: usize = messages.iter().map(|m| m.content.len() / 4).sum();
+    let ctx_win = model.as_ref().map_or(0, |m| m.context_window);
+    let mut md = String::new();
+    let _ = writeln!(md, "# Starship Control — Chat & Diagnostic Export");
+    let _ = writeln!(md);
+    let _ = writeln!(md, "- **Mission ID:** `{}`", mission.id);
+    let _ = writeln!(md, "- **Title:** {}", mission.title);
+    let _ = writeln!(md, "- **Status:** `{}`", mission.status);
+    let _ = writeln!(
+        md,
+        "- **Model:** `{}` ({})",
+        mission.active_model_id, mission.provider_type
+    );
+    if ctx_win > 0 {
+        let _ = writeln!(
+            md,
+            "- **Estimated Prompt Context:** ~{approx_tokens} / {ctx_win} tokens"
+        );
+    } else {
+        let _ = writeln!(
+            md,
+            "- **Estimated Prompt Context:** ~{approx_tokens} tokens"
+        );
+    }
+    let _ = writeln!(
+        md,
+        "- **Reasoning Level:** `{}`",
+        reasoning_effort.unwrap_or("auto")
+    );
+    let _ = writeln!(md, "- **Created:** {}", mission.created_at);
+    let _ = writeln!(md, "- **Exported:** {}", starship_mcp::now_utc());
+    let _ = writeln!(md);
+
+    let _ = writeln!(md, "## Conversation");
+    let _ = writeln!(md);
+    for m in &messages {
+        let _ = writeln!(md, "### [{}] `{}` ({})", m.id, m.role, m.created_at);
+        if let Some(ref thought) = m.thought_process
+            && !thought.trim().is_empty()
+        {
+            let _ = writeln!(
+                md,
+                "<details><summary>Reasoning</summary>\n\n{}\n\n</details>\n",
+                thought.trim()
+            );
+        }
+        let _ = writeln!(md, "{}", m.content);
+        let _ = writeln!(md);
+    }
+
+    if let Some((plan, steps)) = active_plan {
+        let _ = writeln!(
+            md,
+            "## Active Task / Plan (#{} — `{}`)",
+            plan.id, plan.status
+        );
+        let _ = writeln!(md, "- **Title:** {}", plan.title);
+        let _ = writeln!(md, "- **Summary:** {}", plan.summary);
+        let _ = writeln!(md);
+        for s in steps {
+            let _ = writeln!(
+                md,
+                "- Step {} (`{}` → `{}` · Tier {}): approval=`{}`, execution=`{}`",
+                s.step_index,
+                s.app_id,
+                s.tool_name,
+                s.risk_tier,
+                s.approval_status,
+                s.execution_status
+            );
+            if let Some(ref diff) = s.diff_summary {
+                let _ = writeln!(md, "  - Summary: {diff}");
+            }
+            if let Some(ref err) = s.error_message {
+                let _ = writeln!(md, "  - Error: `{err}`");
+            }
+        }
+        let _ = writeln!(md);
+    }
+
+    if !events.is_empty() {
+        let _ = writeln!(md, "## Timeline Events");
+        let _ = writeln!(md);
+        for ev in events {
+            let _ = writeln!(md, "- `#{} {}` `{}`", ev.id, ev.kind, ev.payload_json);
+        }
+        let _ = writeln!(md);
+    }
+
+    let mission_audits: Vec<_> = audit_logs
+        .into_iter()
+        .filter(|a| a.mission_id == Some(mission_id))
+        .collect();
+    if !mission_audits.is_empty() {
+        let _ = writeln!(md, "## Audit Trail");
+        let _ = writeln!(md);
+        for a in mission_audits {
+            let _ = writeln!(
+                md,
+                "- `#{} [{}]` app=`{}` action=`{}` tier=`{}` status=`{}` payload=`{}`",
+                a.id, a.created_at, a.app_id, a.action_type, a.risk_tier, a.status, a.payload_json
+            );
+        }
+    }
+
+    let safe_md = starship_core::SecretScrubber::scrub(&md, &[]);
+    let safe_title: String = mission
+        .title
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect::<String>()
+        .trim_matches('-')
+        .chars()
+        .take(32)
+        .collect();
+    let slug = if safe_title.is_empty() {
+        "session".to_string()
+    } else {
+        safe_title
+    };
+    let file_name = format!("starship-chat-{mission_id}-{slug}.md");
+    Ok((file_name, safe_md))
+}
+
+#[tauri::command]
+pub async fn cmd_mission_export_markdown(
+    state: tauri::State<'_, Database>,
+    payload: ExportChatMarkdownPayload,
+) -> Result<ExportChatMarkdownResponse, CoreError> {
+    let (file_name, markdown) = build_chat_markdown(
+        state.inner(),
+        payload.mission_id,
+        payload.reasoning_effort.as_deref(),
+    )?;
+    let dir = dirs::download_dir()
+        .or_else(dirs::home_dir)
+        .unwrap_or_else(std::env::temp_dir);
+    let _ = std::fs::create_dir_all(&dir);
+    let target = dir.join(&file_name);
+    std::fs::write(&target, &markdown).map_err(|e| {
+        CoreError::app(
+            "app.export_failed",
+            false,
+            format!(
+                "Failed to export chat markdown to {}: {e}",
+                target.display()
+            ),
+            None,
+        )
+    })?;
+    Ok(ExportChatMarkdownResponse {
+        file_path: target.display().to_string(),
+        file_name,
+        markdown,
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_chat_with_tools(
     app: &AppHandle,
@@ -1368,6 +1658,7 @@ async fn run_chat_with_tools(
     goal: &str,
     base_url: Option<&str>,
     api_key: Option<&str>,
+    reasoning_effort: Option<&str>,
     mut messages: Vec<Message>,
 ) -> Result<(), CoreError> {
     let arbiter = approval_arbiter();
@@ -1389,7 +1680,7 @@ async fn run_chat_with_tools(
         return match chat_actions::direct(req, &records, goal) {
             Ok(sheet) => {
                 sheet.validate()?;
-                activate_plan_internal(
+                let plan = activate_plan_internal(
                     app,
                     db,
                     &arbiter,
@@ -1398,7 +1689,21 @@ async fn run_chat_with_tools(
                     "chat_template",
                     false,
                 )?;
-                finish("Review the action below before I continue.".into(), None)
+                let mut notice = format!(
+                    "Created task in **Mission #{}** (`Plan #{}` · Tier {}). Review the action below before I continue.",
+                    mission_id,
+                    plan.plan_id,
+                    sheet.steps.first().map_or(2, |s| s.risk_tier),
+                );
+                if let Some(first) = sheet.steps.first()
+                    && first
+                        .diff_summary
+                        .contains("You'll need to complete manually:")
+                {
+                    notice.push_str("\n\n");
+                    notice.push_str(&first.diff_summary);
+                }
+                finish(notice, None)
             }
             Err(answer) => finish(answer, None),
         };
@@ -1471,6 +1776,7 @@ async fn run_chat_with_tools(
             max_tokens: Some(4096),
             tools: tools.clone(),
             grammar: None,
+            reasoning_effort: reasoning_effort.map(str::to_string),
             stream: true,
         };
         let request_started = Instant::now();
@@ -1638,8 +1944,17 @@ async fn run_chat_with_tools(
                 );
             }
             sheet.title = "App request".into();
-            activate_plan_internal(app, db, &arbiter, mission_id, &sheet, "chat_model", true)?;
-            return finish("Review the action below before I continue.".into(), None);
+            let plan =
+                activate_plan_internal(app, db, &arbiter, mission_id, &sheet, "chat_model", true)?;
+            return finish(
+                format!(
+                    "Created task in **Mission #{}** (`Plan #{}` · Tier {}). Review the action below before I continue.",
+                    mission_id,
+                    plan.plan_id,
+                    sheet.steps.first().map_or(2, |s| s.risk_tier),
+                ),
+                None,
+            );
         }
         let mut assistant = Message::assistant(content);
         assistant.tool_calls = Some(tool_calls.clone());
@@ -1739,6 +2054,7 @@ pub async fn cmd_mission_send_prompt(
     let app_handle = app.clone();
     let db = state.inner().clone();
     let goal = payload.prompt;
+    let reasoning_effort = payload.reasoning_effort;
 
     // Run the model -> Tier-1 tool -> model loop on a background task.
     tokio::spawn(async move {
@@ -1750,6 +2066,7 @@ pub async fn cmd_mission_send_prompt(
             &goal,
             base_url.as_deref(),
             api_key.as_deref(),
+            reasoning_effort.as_deref(),
             messages,
         )
         .await
@@ -2466,6 +2783,7 @@ async fn generate_plan_via_model(
             max_tokens: Some(2048),
             tools: vec![],
             grammar: Some(TASKSHEET_GBNF_GRAMMAR.to_string()),
+            reasoning_effort: None,
             stream: false,
         };
         let chunk = engine.complete_chat(request).await?;
@@ -2782,6 +3100,40 @@ fn activate_plan_internal(
         );
     }
 
+    let _ = app.emit(
+        "evt://mission/task_created",
+        MissionTaskCreatedEvent {
+            mission_id,
+            plan_id: plan_rec.id,
+            title: plan_rec.title.clone(),
+            summary: plan_rec.summary.clone(),
+            step_count: step_details.len(),
+            requires_approval: step_details
+                .iter()
+                .any(|s| s.risk_tier >= 2 && s.approval_status == "pending"),
+        },
+    );
+
+    if let Some(notifier) = app.try_state::<Arc<crate::notification::NotificationManager>>() {
+        let title = format!("Mission #{mission_id} task created");
+        let body = format!("{} ({} step(s))", plan_rec.title, step_details.len());
+        let notifier = Arc::clone(notifier.inner());
+        let step_id = step_details.first().map(|s| s.step_id);
+        tauri::async_runtime::spawn(async move {
+            let _ = notifier
+                .dispatch(
+                    crate::notification::NotificationTrigger::ApprovalNeeded,
+                    mission_id,
+                    step_id,
+                    None,
+                    &title,
+                    &body,
+                    ashpd::desktop::notification::Priority::Normal,
+                )
+                .await;
+        });
+    }
+
     Ok(PlanActiveResponse {
         plan_id: plan_rec.id,
         mission_id: plan_rec.mission_id,
@@ -3012,7 +3364,9 @@ pub async fn cmd_plan_approve_step(
     };
     if from_chat {
         let message = match &result {
-            Ok(value) => chat_actions::outcome(&step.tool_name, value),
+            Ok(value) => {
+                chat_actions::outcome(&step.tool_name, value, step.diff_summary.as_deref())
+            }
             Err(err) if err.code == "mcp.manifest_untrusted" => {
                 "First allow this app in Connected Apps, then ask again.".into()
             }
@@ -3022,6 +3376,7 @@ pub async fn cmd_plan_approve_step(
             Err(err) => err.user_message.clone(),
         };
         db.add_message(mission_id, "assistant", &message, None)?;
+        let partial = message.starts_with("**Partial result:**");
         db.update_plan_status(
             plan.id,
             if result.is_ok() {
@@ -3031,6 +3386,16 @@ pub async fn cmd_plan_approve_step(
             },
             None,
         )?;
+        let _ = db.update_mission_status(
+            mission_id,
+            if result.is_err() {
+                "failed"
+            } else if partial {
+                "paused"
+            } else {
+                "completed"
+            },
+        );
     }
     match result {
         Ok(res) => {
@@ -3793,6 +4158,7 @@ mod tests {
             max_tokens: None,
             tools: vec![],
             grammar: None,
+            reasoning_effort: None,
             stream: true,
         };
         let mut stream = dispatch_with_retry(
@@ -3990,6 +4356,45 @@ mod tests {
         let json_alert_evt = serde_json::to_string(&alert_evt).expect("serialize alert evt");
         assert!(json_alert_evt.contains("\"signal\":\"cpu\""));
         assert!(json_alert_evt.contains("\"level\":\"elevated\""));
+    }
+
+    #[test]
+    fn test_mask_api_key_and_chat_markdown_export() {
+        assert_eq!(mask_api_key("short"), "••••••");
+        assert_eq!(mask_api_key("sk-or-v1-abcd1234"), "sk-o••••1234");
+
+        let db = starship_db::Database::open_in_memory().expect("in-memory db");
+        let mid = db
+            .create_mission(
+                "uuid-md-export",
+                "Debug recording flow",
+                "record and export",
+                "qwen2.5-coder-7b-q4",
+                "local_gguf",
+            )
+            .expect("create mission");
+        db.add_message(mid, "user", "Record 60s and cut silence", None)
+            .expect("user msg");
+        db.add_message(
+            mid,
+            "assistant",
+            "Partial result: saved clip.",
+            Some("Checked connected bridges first."),
+        )
+        .expect("assistant msg");
+
+        let (file_name, markdown) =
+            build_chat_markdown(&db, mid, Some("high")).expect("build markdown");
+        assert!(file_name.starts_with(&format!("starship-chat-{mid}-")));
+        assert!(
+            std::path::Path::new(&file_name)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+        );
+        assert!(markdown.contains("Debug recording flow"));
+        assert!(markdown.contains("**Reasoning Level:** `high`"));
+        assert!(markdown.contains("Checked connected bridges first."));
+        assert!(markdown.contains("Partial result: saved clip."));
     }
 }
 

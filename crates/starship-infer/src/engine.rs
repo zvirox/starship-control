@@ -161,6 +161,7 @@ mod tests {
             max_tokens: None,
             tools: vec![],
             grammar: None,
+            reasoning_effort: None,
             stream: true,
         };
         let mut stream = ContextEchoEngine

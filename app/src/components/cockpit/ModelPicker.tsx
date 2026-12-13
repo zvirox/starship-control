@@ -10,6 +10,7 @@ import {
   Plus,
 } from "lucide-react";
 import type { ModelRecord } from "../../types/ipc";
+import { formatModelPrice, isModelFree } from "./ModelControlView";
 
 export interface ModelPickerProps {
   disabled?: boolean;
@@ -44,6 +45,8 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({
 }) => {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
+  const [priceFilter, setPriceFilter] = useState<"all" | "free" | "paid" | "local">("all");
+  const [sortBy, setSortBy] = useState<"default" | "free_first" | "price_asc" | "context_desc">("default");
   const [visible, setVisible] = useState(PAGE_SIZE);
   const dialog = useRef<HTMLDialogElement>(null);
   React.useEffect(() => {
@@ -54,16 +57,38 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    const ordered = [...models].sort(
-      (a, b) => Number(b.is_favorite) - Number(a.is_favorite),
-    );
-    return q
-      ? ordered.filter(
+    const byFilter = models.filter((m) => {
+      if (priceFilter === "local" && m.provider_type !== "local_gguf") return false;
+      if (priceFilter === "free" && !isModelFree(m)) return false;
+      if (priceFilter === "paid" && (m.provider_type === "local_gguf" || isModelFree(m))) {
+        return false;
+      }
+      return true;
+    });
+    const matched = q
+      ? byFilter.filter(
           (m) =>
             m.id.toLowerCase().includes(q) || m.name.toLowerCase().includes(q),
         )
-      : ordered;
-  }, [models, query]);
+      : byFilter;
+    const ordered = [...matched];
+    ordered.sort((a, b) => {
+      const favDiff = Number(b.is_favorite) - Number(a.is_favorite);
+      if (sortBy === "free_first") {
+        const fa = isModelFree(a) ? 0 : a.provider_type === "local_gguf" ? 1 : 2;
+        const fb = isModelFree(b) ? 0 : b.provider_type === "local_gguf" ? 1 : 2;
+        return favDiff || fa - fb || a.input_price - b.input_price || a.name.localeCompare(b.name);
+      }
+      if (sortBy === "price_asc") {
+        return favDiff || a.input_price - b.input_price || a.output_price - b.output_price || a.name.localeCompare(b.name);
+      }
+      if (sortBy === "context_desc") {
+        return favDiff || b.context_window - a.context_window || a.name.localeCompare(b.name);
+      }
+      return favDiff;
+    });
+    return ordered;
+  }, [models, query, priceFilter, sortBy]);
 
   const shown = filtered.slice(0, visible);
   const favorites = shown.filter((m) => m.is_favorite);
@@ -126,9 +151,10 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({
               </span>
             )}
           </span>
-          {model.supports_tools && (
-            <span className="shrink-0 text-xs text-muted">App controls</span>
-          )}
+          <span className="flex shrink-0 items-center gap-1.5 font-mono text-[11px] text-muted">
+            <span>{formatModelPrice(model)}</span>
+            {model.supports_tools && <span>· App tools</span>}
+          </span>
         </button>
         <button
           type="button"
@@ -207,6 +233,49 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({
             >
               <X size={16} />
             </button>
+          </div>
+
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <div className="inline-flex rounded-[6px] border border-[var(--border)] bg-[var(--bg-surface-2)] p-0.5 text-[11px]">
+              {(
+                [
+                  { id: "all", label: "All" },
+                  { id: "free", label: "Free" },
+                  { id: "paid", label: "Paid" },
+                  { id: "local", label: "Local" },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => {
+                    setPriceFilter(tab.id);
+                    setVisible(PAGE_SIZE);
+                  }}
+                  className={`rounded-[4px] px-2 py-0.5 transition-colors cursor-pointer focus-ring ${
+                    priceFilter === tab.id
+                      ? "bg-[var(--bg-surface)] text-[var(--text)] font-medium"
+                      : "text-[var(--text-muted)] hover:text-[var(--text)]"
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+            <select
+              aria-label="Sort model picker"
+              value={sortBy}
+              onChange={(e) => {
+                setSortBy(e.target.value as typeof sortBy);
+                setVisible(PAGE_SIZE);
+              }}
+              className="rounded-[6px] border border-[var(--border)] bg-[var(--bg-surface-2)] px-2 py-0.5 text-[11px] text-[var(--text)] focus-ring"
+            >
+              <option value="default">Sort: Favorites first</option>
+              <option value="free_first">Sort: Free first</option>
+              <option value="price_asc">Sort: Price low → high</option>
+              <option value="context_desc">Sort: Largest context</option>
+            </select>
           </div>
 
           <div
