@@ -22,6 +22,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Documentation drift:** reconciled `PLAN.md` / `GAP-CLOSURE-PLAN.md` status lines, phase DoD wording and Appendix D checkboxes with the verified codebase; refreshed `9.1`/`9.3` evidence, added the missing `9.2`/`9.4`/`9.5` evidence files, and updated version/branch references in `AUDIT.md` and `docs/release-audit.md`.
 
+## [0.1.0-beta.10] - 2026-12-13
+
+### Added
+
+- **Ecosystem Bridge Tool Sync:** Added `eep.timeline.import_media`, `network.query_top_talkers`, and `network.audit_connections` to `ToolAggregator::get_curated_ecosystem_tools` so Chat and Mission Control intersect the real `starship-plugin` endpoints exposed by Easy Edits Pro and Net Watch Pro.
+- **Chat UX & Diagnostics:** Added `.md` chat session export, live context meter, reasoning effort selector/trace, Risk Tier approval badges, Mission creation notifications, and model catalog Free/Paid/Local filtering, sorting, removal, and saved API key masked preview.
+
+### Fixed
+
+- **Honest Multi-Step Reporting & Smooth Charts:** Multi-step action chains stop/report partial failures truthfully instead of misreporting success, and dashboard telemetry ECharts update incrementally without 1 Hz flicker.
+
 ## [0.1.0-beta.9] - 2026-12-13
 
 ### Fixed
