@@ -210,7 +210,7 @@ export const AppTopologyView: React.FC<AppTopologyViewProps> = ({ onLaunchSucces
                     <div className="flex items-center justify-between text-[var(--text-muted)]">
                       <span>Transport:</span>
                       <span className="text-[var(--text)] font-medium">
-                        {isLiveGui ? "Unix socket (SO_PEERCRED)" : "Stdio MCP pipe"}
+                        {isLiveGui ? "Unix socket (SO_PEERCRED)" : isHeadless ? "Stdio MCP pipe" : "Disconnected"}
                       </span>
                     </div>
                     {app.latencyMs !== null && (

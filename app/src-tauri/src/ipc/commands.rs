@@ -1764,33 +1764,10 @@ async fn build_topology_entries(
     let mut apps = Vec::new();
 
     for r in records {
-        let mut mode = "offline".to_string();
-        let mut latency_ms = None;
-
-        if let Some(ref sock) = r.socket_path {
-            let sock_path = std::path::Path::new(sock);
-            if sock_path.exists() {
-                if let Ok(mut client) = UnixTransportClient::connect(sock_path).await {
-                    if let Ok(ping) = client.ping().await {
-                        mode = "live_gui".to_string();
-                        latency_ms = Some(ping);
-                    } else {
-                        mode = "live_gui".to_string();
-                    }
-                } else {
-                    mode = "live_gui".to_string();
-                }
-            } else if std::path::Path::new(&r.binary_path).exists() {
-                mode = "headless_cli".to_string();
-            }
-        } else if std::path::Path::new(&r.binary_path).exists() {
-            mode = "headless_cli".to_string();
-        }
-
         let capabilities: serde_json::Value =
             serde_json::from_str(&r.capabilities_json).unwrap_or_else(|_| serde_json::json!({}));
 
-        // Verify for real (17.31): probe --version + MCP handshake, classify.
+        // Listing and rescanning must never wake an app, even if it is trusted.
         let discovered = DiscoveredApp {
             app_id: r.app_id.clone(),
             name: r.display_name.clone(),
@@ -1817,24 +1794,42 @@ async fn build_topology_entries(
             },
             capabilities: capabilities.clone(),
         };
-        let verification = verify_app(&discovered, Duration::from_secs(2)).await;
+        let timeout = Duration::from_secs(2);
+        let verification = verify_app(&discovered, timeout).await;
+        let mut mode = "offline";
+        let mut latency_ms = None;
+        if verification.classification == starship_mcp::AppClassification::McpReady
+            && let Some(sock) = r.socket_path.as_deref()
+        {
+            mode = "live_gui";
+            latency_ms = tokio::time::timeout(timeout, async {
+                let mut client = UnixTransportClient::connect(sock).await?;
+                client.ping().await
+            })
+            .await
+            .ok()
+            .and_then(Result::ok);
+        }
 
         // Trust state (17.35): a binary is trusted only if a record exists and
         // both its path and hash match what was approved.
-        let trusted = if r.binary_path.is_empty() {
-            false
-        } else {
-            starship_mcp::SecurityVerifier::compute_binary_hash(std::path::Path::new(
-                &r.binary_path,
-            ))
-            .is_ok_and(|hash| db.is_app_trusted(&r.app_id, &r.binary_path, &hash))
-        };
+        // Avoid reading every installed executable on each poll. Only a
+        // previously approved path needs its hash checked.
+        let trusted = db.get_app_trust(&r.app_id).is_ok_and(|record| {
+            record.is_some_and(|record| {
+                record.binary_path == r.binary_path
+                    && starship_mcp::SecurityVerifier::compute_binary_hash(std::path::Path::new(
+                        &r.binary_path,
+                    ))
+                    .is_ok_and(|hash| hash == record.sha256)
+            })
+        });
 
         apps.push(AppTopologyEntry {
             app_id: r.app_id.clone(),
             display_name: r.display_name.clone(),
-            version: r.version.clone(),
-            mode,
+            version: verification.version.unwrap_or_else(|| r.version.clone()),
+            mode: mode.to_string(),
             socket_path: r.socket_path.clone(),
             binary_path: r.binary_path.clone(),
             latency_ms,
@@ -3160,12 +3155,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_launch_app_returns_real_pid_and_honest_bridge_status() {
+    async fn only_explicit_launch_starts_a_trusted_app_and_returns_its_pid() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("starship-launch-17-2-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("starship-launch-17-2-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&dir).expect("temp dir");
         let script = dir.join("fake-gui.sh");
-        std::fs::write(&script, "#!/bin/sh\nexit 0\n").expect("write script");
+        std::fs::write(&script, "#!/bin/sh\necho started >> \"$0.launches\"\n")
+            .expect("write script");
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
             .expect("chmod script");
         let app_id = format!("stub-17-2-{}", std::process::id());
@@ -3183,16 +3179,28 @@ mod tests {
             created_at: String::new(),
         })
         .expect("upsert app");
+        let records = db.list_apps().expect("list apps");
+        let entries = build_topology_entries(&db, &records).await;
+        assert!(!entries[0].trusted);
+        assert_eq!(entries[0].classification, "binary_only");
+        assert_eq!(entries[0].mode, "offline");
         // Trust the stub binary first (TOFU, 17.35) so spawn is allowed.
         let hash = starship_mcp::SecurityVerifier::compute_binary_hash(&script).expect("hash stub");
         db.trust_app(&app_id, &script.to_string_lossy(), &hash)
             .expect("trust stub");
+        let entries = build_topology_entries(&db, &records).await;
+        assert!(entries[0].trusted);
+        assert!(!dir.join("fake-gui.sh.launches").exists());
         let (pid, bridge_status) = spawn_app(&db, &app_id, Duration::from_millis(200))
             .await
             .expect("spawn stub binary");
         assert!(pid > 0);
         assert_ne!(pid, 12345, "a fixed fake PID must never be returned");
         assert_eq!(bridge_status, "launched_no_bridge");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("fake-gui.sh.launches")).unwrap(),
+            "started\n"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

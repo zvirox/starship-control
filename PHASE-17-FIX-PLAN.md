@@ -126,11 +126,11 @@
   5. Live sockets in the bridge dir (`$XDG_RUNTIME_DIR/starship/bridges/*.sock`).
   * Known-app table: `app_id → binary-name aliases`, e.g. `eep: [easy-edits-pro]`, `ssp: [screen-studio-pro, screenstudio-pro]`, `alp: [audio-labs-pro]`, `nwp: [net-watch-pro]`, `atp: [agentic-tuneup-pro]`. Confirm real names from each repo's `tauri.conf.json` `productName` / `mainBinaryName`.
   * *Verify:* test with a temp `HOME`/`PATH` containing stub binaries, a `.desktop` file, and a socket → all found, each tagged with its source.
-- [x] **17.31 Verify, don't assume.** For each candidate run `<bin> --version` (2 s timeout, killed after) and the MCP probe (`starship/hello`). Classify as `mcp_ready`, `bridge_incompatible` (EEP's custom bridge), `binary_only`, `not_installed`, with a plain reason shown in the UI plus a suggested action (e.g. "Update to v0.2 for MCP support").
-  * *Verify:* classification test table using the stub apps from `starship-mock-app`.
+- [x] **17.31 Passive verification.** Read executable and version metadata and send `starship/hello` only to existing bridge sockets with a 2 s timeout per operation. Classify as `mcp_ready`, `bridge_incompatible`, `binary_only`, or `not_installed`. Never run a discovered app with `--version` or `--mcp` during a scan.
+  * Repeated scans of all five stub executables must record zero launches. A failed socket handshake must never start a stdio child.
 - [x] **17.32 Remove seeded fake manifests.** Delete `seed_default_manifests_if_needed` and the placeholder `binary_path`/`version` values. Keep the known-app catalog separate from the installed list: the UI shows **Installed / Not installed (download link)**, never invented entries.
 - [x] **17.33 Fix timestamps (R12).** Replace `chrono_like_now` with real UTC (`time` or `chrono`) or SQLite `strftime`. Test with a fixed clock.
-- [x] **17.34 Rescan.** A **Rescan** button plus `evt://topology/changed`, driven by a file watcher (`notify`) on the manifest and bridge dirs and a 30 s low-priority poll. UI shows scan time and sources checked.
+- [x] **17.34 Rescan.** A **Rescan** button plus `evt://topology/changed`, driven by a file watcher (`notify`) on the manifest and bridge dirs and a 30 s low-priority poll. Read-only access events are ignored. UI shows scan time and sources checked.
 - [x] **17.35 Trust prompt.** Newly found binaries go through the existing trust-on-first-use flow (10.5) before any tool call.
 - [ ] **17.36 Sibling-app integration (separate repos; tracked here).** Per app, one PR + contract test `cargo xtask app_contract <appId>` (handshake, `tools/list`, one safe `tools/call`):
   * **SSP, ALP, NWP:** implement `--mcp` stdio using `starship-plugin`, write the manifest on start, create the bridge socket when the GUI runs.
@@ -175,7 +175,7 @@
 | # | Test | Pass condition |
 |---|------|----------------|
 | T1 | Launch app with no apps installed and no models | Apps page says "Not installed" (no fake entries); chat composer disabled with "Choose a model"; all charts empty with honest empty states |
-| T2 | Install/launch ATP, press **Rescan** | ATP appears with real path and version, classification `mcp_ready`, tool count > 0 |
+| T2 | Install/launch ATP, press **Rescan** | ATP appears with its real path and version. Only a compatible live socket reports `mcp_ready` and its tool count. No new process starts. |
 | T3 | Same with EEP / SSP / ALP / NWP | Each shows found/not found with a specific reason (e.g. "bridge incompatible") — never a fake "online" |
 | T4 | Add OpenRouter key → **Test connection** → **Fetch models** | Shows "N models loaded"; with a wrong key shows "API key rejected" |
 | T5 | Open model picker in chat | OpenRouter models are listed, searchable, grouped; choose one; send a message; reply streams; assistant message shows the model id |
@@ -198,7 +198,7 @@
 ```
 - Do **17.11 first** (one-line decrypt fix, unblocks every cloud test) and **17.1** (stops misleading success).
 - Build **17.50/17.51 incrementally** alongside each task so every fix is testable in the UI.
-- 17.36 needs work in the sibling repos; until each app passes `xtask app_contract`, its row stays "bridge incompatible" in the UI. That is the truth, not a bug.
+- 17.36 verifies headless support separately. The topology view reports only the current live bridge status.
 
 **Phase 17 DoD**
 - [ ] `cargo xtask check-no-fakes` green in CI; release build has no demo code.

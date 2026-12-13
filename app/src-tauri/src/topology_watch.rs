@@ -4,13 +4,24 @@
 //! on a 30 s low-priority poll, emitting `evt://topology/changed` each time so
 //! every window refetches the real app list.
 
-use notify::{RecursiveMode, Watcher};
+use notify::event::{AccessKind, AccessMode};
+use notify::{EventKind, RecursiveMode, Watcher};
 use starship_db::Database;
 use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
 use tauri::AppHandle;
 
 use crate::ipc::commands::rescan_and_emit;
+
+// inotify reports OPEN when discovery reads a manifest. Counting that as a
+// change would schedule another scan after every scan.
+fn triggers_rescan(kind: EventKind) -> bool {
+    !kind.is_access()
+        || matches!(
+            kind,
+            EventKind::Access(AccessKind::Close(AccessMode::Write))
+        )
+}
 
 /// Spawns the watcher thread. Call once during Tauri setup.
 pub fn spawn(app: AppHandle, db: Database) {
@@ -47,12 +58,11 @@ pub fn spawn(app: AppHandle, db: Database) {
 
         loop {
             match rx.recv_timeout(Duration::from_secs(1)) {
-                Ok(Ok(_event)) => {
+                Ok(Ok(event)) if triggers_rescan(event.kind) => {
                     pending = true;
                     last_event = Instant::now();
                 }
-                Ok(Err(_err)) => {}
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Ok(_) | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
             }
 
@@ -70,4 +80,27 @@ pub fn spawn(app: AppHandle, db: Database) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use notify::event::{CreateKind, ModifyKind, RemoveKind};
+
+    #[test]
+    fn reading_manifests_does_not_trigger_another_scan() {
+        assert!(!triggers_rescan(EventKind::Access(AccessKind::Open(
+            AccessMode::Any
+        ))));
+        assert!(!triggers_rescan(EventKind::Access(AccessKind::Read)));
+        assert!(!triggers_rescan(EventKind::Access(AccessKind::Close(
+            AccessMode::Read
+        ))));
+        assert!(triggers_rescan(EventKind::Create(CreateKind::File)));
+        assert!(triggers_rescan(EventKind::Modify(ModifyKind::Any)));
+        assert!(triggers_rescan(EventKind::Remove(RemoveKind::File)));
+        assert!(triggers_rescan(EventKind::Access(AccessKind::Close(
+            AccessMode::Write
+        ))));
+    }
 }

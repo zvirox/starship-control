@@ -1,10 +1,8 @@
 //! Verification and classification of discovered apps (Phase 17D, task 17.31).
 //!
-//! Never assumes an app is usable: each candidate is probed for real. A binary
-//! is run with `--version` (2 s, killed after) and, when it advertises `--mcp`,
-//! handshaked over stdio; a bridge socket is handshaked directly. The result is
-//! one of `mcp_ready`, `bridge_incompatible`, `binary_only`, `not_installed`,
-//! each with a plain reason and a suggested action.
+//! Discovery reads metadata and checks existing sockets only. Desktop binaries
+//! may open a GUI even for `--version` or `--mcp`. Their startup writes can
+//! trigger another scan, so even a failed handshake must never spawn a child.
 
 use crate::discovery::{DiscoveredApp, KnownApp};
 use crate::{StdioTransportClient, UnixTransportClient};
@@ -20,7 +18,7 @@ pub enum AppClassification {
     McpReady,
     /// A bridge socket exists but the MCP handshake failed (e.g. EEP's custom bridge).
     BridgeIncompatible,
-    /// The binary runs but does not speak MCP over stdio.
+    /// An executable was found. No live bridge was available to verify.
     BinaryOnly,
     /// Nothing was found on this machine.
     NotInstalled,
@@ -51,47 +49,23 @@ pub struct VerificationResult {
     pub suggested_action: Option<String>,
 }
 
-/// Verifies a single discovered app. `timeout` bounds each probe.
-///
-/// Order: live bridge socket first (real GUI session). If the socket exists
-/// but does not speak MCP (e.g. ATP's GUI bridge), fall back to the stdio
-/// `--mcp` probe before declaring `bridge_incompatible` — ATP is the
-/// measured case: its socket refuses `starship/hello` while its stdio
-/// contract passes (see `cargo xtask app-contract atp`).
+/// Check an existing bridge without starting the application.
 pub async fn verify_app(app: &DiscoveredApp, timeout: Duration) -> VerificationResult {
-    let binary = app
-        .binary_path
-        .as_deref()
-        .filter(|b| !b.is_empty())
-        .map(str::to_string);
-
     if let Some(sock) = app.socket_path.as_deref()
         && Path::new(sock).exists()
     {
-        match probe_socket(sock, timeout).await {
-            Ok(hello) => return ready(app, &hello.version, hello.tools.len()),
-            Err(socket_err) => {
-                if let Some(bin) = &binary
-                    && let Ok(hello) = probe_stdio(bin, timeout).await
-                {
-                    let mut result = ready(app, &hello.version, hello.tools.len());
-                    result.reason = format!(
-                        "Bridge socket did not speak MCP ({socket_err}); stdio --mcp ready with {} tool(s)",
-                        hello.tools.len()
-                    );
-                    return result;
-                }
-                return bridge_incompatible(app, &socket_err.to_string());
-            }
-        }
+        return match probe_socket(sock, timeout).await {
+            Ok(hello) => ready(app, &hello.version, hello.tools.len()),
+            Err(err) => bridge_incompatible(app, &err.to_string()),
+        };
     }
 
-    if let Some(bin) = &binary {
-        let version = read_version(bin, timeout).await;
-        return match probe_stdio(bin, timeout).await {
-            Ok(hello) => ready(app, &hello.version, hello.tools.len()),
-            Err(_) => binary_only(app, version),
-        };
+    if app
+        .binary_path
+        .as_deref()
+        .is_some_and(|bin| crate::discovery::is_executable(Path::new(bin)))
+    {
+        return binary_only(app);
     }
 
     not_installed(app)
@@ -260,49 +234,6 @@ fn timeout_err(stage: &str) -> starship_core::CoreError {
     )
 }
 
-/// Runs `<bin> --version` (killed after `timeout`) and returns the first line.
-///
-/// A timed-out probe is killed explicitly: dropping the wait future alone would
-/// leave the child running forever and leak processes (task 17.31).
-async fn read_version(bin: &str, timeout: Duration) -> Option<String> {
-    use std::process::Stdio;
-    use tokio::io::AsyncReadExt;
-
-    let mut child = tokio::process::Command::new(bin)
-        .arg("--version")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    let mut stdout = child.stdout.take()?;
-    let mut buf = Vec::new();
-
-    if !matches!(
-        tokio::time::timeout(timeout, stdout.read_to_end(&mut buf)).await,
-        Ok(Ok(_))
-    ) {
-        let _ = child.kill().await;
-        let _ = child.wait().await;
-        return None;
-    }
-    match tokio::time::timeout(timeout, child.wait()).await {
-        Ok(Ok(status)) if status.success() => {}
-        _ => {
-            let _ = child.kill().await;
-            let _ = child.wait().await;
-            return None;
-        }
-    }
-
-    let text = String::from_utf8_lossy(&buf);
-    let first = text.lines().next().unwrap_or("").trim();
-    if first.is_empty() {
-        None
-    } else {
-        Some(first.to_string())
-    }
-}
-
 fn ready(app: &DiscoveredApp, version: &str, tool_count: usize) -> VerificationResult {
     let resolved = if app.version.is_empty() {
         version.to_string()
@@ -328,19 +259,21 @@ fn bridge_incompatible(app: &DiscoveredApp, err: &str) -> VerificationResult {
         version: (!app.version.is_empty()).then_some(app.version.clone()),
         tool_count: 0,
         reason: format!("Bridge socket present but MCP handshake failed: {err}"),
-        suggested_action: Some("Update the app to a version that speaks MCP (v0.2+)".to_string()),
+        suggested_action: Some(
+            "Check that the app is running and supports the MCP bridge.".to_string(),
+        ),
     }
 }
 
-fn binary_only(app: &DiscoveredApp, version: Option<String>) -> VerificationResult {
+fn binary_only(app: &DiscoveredApp) -> VerificationResult {
     VerificationResult {
         app_id: app.app_id.clone(),
         name: app.name.clone(),
         classification: AppClassification::BinaryOnly,
-        version,
+        version: (!app.version.is_empty()).then(|| app.version.clone()),
         tool_count: 0,
-        reason: "Binary runs but does not expose MCP over stdio (--mcp)".to_string(),
-        suggested_action: Some("Update the app to enable --mcp stdio support".to_string()),
+        reason: "Installed. No live bridge detected.".to_string(),
+        suggested_action: Some("Open the app to check its bridge.".to_string()),
     }
 }
 
@@ -377,28 +310,31 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn binary_that_cannot_speak_mcp_is_binary_only() {
-        let tmp = TempDir::new().unwrap();
-        let bin = tmp.path().join("stub-app");
-        // Prints a version for --version, but exits non-zero for --mcp.
-        fs::write(
-            &bin,
-            "#!/bin/sh\n[ \"$1\" = --version ] && { echo 'Stub App 1.4.2'; exit 0; }\nexit 1\n",
-        )
-        .unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mut perms = fs::metadata(&bin).unwrap().permissions();
-            perms.set_mode(0o755);
-            fs::set_permissions(&bin, perms).unwrap();
-        }
+    async fn repeated_discovery_never_executes_installed_apps() {
+        use std::os::unix::fs::PermissionsExt;
 
-        let app = app_with("stub", Some(bin.to_str().unwrap()), None);
-        let result = verify_app(&app, Duration::from_secs(2)).await;
-        assert_eq!(result.classification, AppClassification::BinaryOnly);
-        assert_eq!(result.version.as_deref(), Some("Stub App 1.4.2"));
-        assert!(result.suggested_action.is_some());
+        let tmp = TempDir::new().unwrap();
+        let known = crate::known_apps();
+        for app in &known {
+            let bin = tmp.path().join(app.aliases[0]);
+            fs::write(&bin, "#!/bin/sh\necho \"$0 $*\" >> \"${0%/*}/launches\"\n").unwrap();
+            fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let mut apps = crate::scan_path_dirs(&[tmp.path().to_path_buf()], &known);
+        assert_eq!(apps.len(), known.len());
+        apps[0].version = "1.4.2".to_string();
+        for _ in 0..2 {
+            let results = verify_all(&apps, &known, Duration::from_secs(2)).await;
+            let launches = tmp.path().join("launches");
+            assert!(
+                !launches.exists(),
+                "Unexpected launches:\n{}",
+                fs::read_to_string(launches).unwrap()
+            );
+            assert!(results.iter().all(|r| r.classification == AppClassification::BinaryOnly && r.tool_count == 0));
+            assert_eq!(results[0].version.as_deref(), Some("1.4.2"));
+            assert!(results[1].version.is_none());
+        }
     }
 
     #[tokio::test]
@@ -469,7 +405,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn dead_socket_falls_back_to_stdio_mcp() {
+    async fn dead_socket_never_falls_back_to_stdio_during_discovery() {
         let tmp = TempDir::new().unwrap();
         let bin = write_stdio_stub(tmp.path());
         // A socket path that exists but refuses connections (regular file).
@@ -482,13 +418,8 @@ mod tests {
             Some(sock.to_str().unwrap()),
         );
         let result = verify_app(&app, Duration::from_secs(5)).await;
-        assert_eq!(
-            result.classification,
-            AppClassification::McpReady,
-            "dead socket must fall back to stdio: {}",
-            result.reason
-        );
-        assert!(result.reason.contains("stdio"), "reason: {}", result.reason);
+        assert_eq!(result.classification, AppClassification::BridgeIncompatible);
+        assert_eq!(result.tool_count, 0);
     }
 
     #[tokio::test]
@@ -511,31 +442,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn hanging_binary_is_killed_at_the_probe_timeout() {
+    async fn explicit_stdio_probe_times_out_on_a_hanging_binary() {
+        use std::os::unix::fs::PermissionsExt;
+
         let tmp = TempDir::new().unwrap();
         let bin = tmp.path().join("hanging-app");
-        // Sleeps forever for every invocation, including --version and --mcp.
-        fs::write(&bin, "#!/bin/sh\nsleep 10\n").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mut perms = fs::metadata(&bin).unwrap().permissions();
-            perms.set_mode(0o755);
-            fs::set_permissions(&bin, perms).unwrap();
-        }
+        fs::write(&bin, "#!/bin/sh\nexec sleep 10\n").unwrap();
+        fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
 
-        let app = app_with("hang", Some(bin.to_str().unwrap()), None);
         let started = std::time::Instant::now();
-        let result = verify_app(&app, Duration::from_millis(200)).await;
-        // Both probes are bounded: the whole verification must return promptly
-        // instead of waiting out the child's 10s sleep.
-        assert!(
-            started.elapsed() < Duration::from_secs(3),
-            "probe timeout did not kill the child: {:?}",
-            started.elapsed()
-        );
-        assert_eq!(result.classification, AppClassification::BinaryOnly);
-        assert!(result.version.is_none());
+        let err = probe_stdio_tools(bin.to_str().unwrap(), Duration::from_millis(200))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "mcp.handshake_timeout");
+        assert!(started.elapsed() < Duration::from_secs(3));
     }
 
     #[tokio::test]

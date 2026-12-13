@@ -216,7 +216,12 @@ Generates and activates a cross-app system health inspection and disk cleanup pi
 - **`cmd_infer_metrics_history{range}`** — Returns measured inference requests (`tokensPerSec`, first-token and total latency, provider/model, error code) for `15m` (default), `1h` or `24h`. Empty on a fresh profile.
 
 #### `cmd_topology_list_apps` (`cmd://topology_list_apps`)
-Lists all discovered applications from manifests and live sockets.
+Lists discovered applications without starting them. This also applies to
+`cmd_topology_rescan`, refreshes after trust approval, and background scans.
+An installed executable with no bridge is `binary_only` and `offline`, with
+zero verified tools. A failed socket handshake is `bridge_incompatible` and
+does not trigger a stdio fallback. Only a successful handshake with an existing
+socket reports `mcp_ready` and `live_gui`.
 * **Payload:** `{}`
 * **Success Output:**
   ```json
@@ -332,7 +337,7 @@ apps/binaries, each configured provider (a live model-list probe, not just a sto
 key), the `llama-server` runtime, each local GGUF file, and a fresh health sample.
 * **Payload:** `{}`
 * **Success Output:** `DiagnosticCheck[]`, each `{id, label, status: "pass"|"fail"|"skip", detail, fixHint}`.
-  Missing components report `skip`, never a fabricated `pass`.
+  An app without a live bridge is skipped. A failed handshake on an existing bridge fails the check. Diagnostics never start a bridge app.
 
 #### `cmd_diagnostics_export`
 Same checks as `cmd_diagnostics_run_all`, wrapped for attachment to a bug report.

@@ -245,7 +245,7 @@ When a sub-app (such as EEP) is installed, its `starship-plugin` writes a standa
 }
 ```
 
-Starship Control uses `notify` to watch `$XDG_DATA_HOME/starship/plugins/`, automatically populating its App Topology registry when new applications are installed.
+Starship Control watches the manifest and bridge directories with `notify` and polls every 30 seconds. The watcher ignores read-only access so scanning a manifest cannot schedule another scan. Discovery reads metadata and checks existing sockets with `SO_PEERCRED` and a bounded MCP handshake. It never executes a discovered binary, even after trust approval or a failed handshake. GUI applications can open windows for unrecognized CLI flags.
 
 ### 6.2 Connection Phase (Hybrid Routing)
 

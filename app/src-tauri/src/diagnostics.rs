@@ -7,7 +7,7 @@
 use crate::health_service::HealthService;
 use serde::{Deserialize, Serialize};
 use starship_db::Database;
-use starship_mcp::{DiscoveryRoots, discover, known_apps, verify_app};
+use starship_mcp::{AppClassification, DiscoveryRoots, discover, known_apps, verify_app};
 use std::time::Duration;
 use tauri::State;
 
@@ -96,10 +96,12 @@ pub async fn run_all_checks_bounded(
         let name = known.name;
         if let Some(app) = discovered.iter().find(|a| a.app_id == app_id) {
             let result = verify_app(app, Duration::from_secs(2)).await;
-            let status = if result.classification == starship_mcp::AppClassification::McpReady {
-                CheckStatus::Pass
-            } else {
-                CheckStatus::Fail
+            let status = match result.classification {
+                AppClassification::McpReady => CheckStatus::Pass,
+                AppClassification::BridgeIncompatible => CheckStatus::Fail,
+                AppClassification::BinaryOnly | AppClassification::NotInstalled => {
+                    CheckStatus::Skipped
+                }
             };
             let reason = format!("{} · {}", result.classification.label(), result.reason);
             let fix = result.suggested_action;
